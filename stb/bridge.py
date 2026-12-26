@@ -241,6 +241,8 @@ class Bridge:
             uci = obj.get("uci")
             if uci:
                 self.send_play(uci, obj.get("fen"), "engine_peer")
+        elif typ == "get_fen":
+            send_text(sock, {"type": "fen", "fen": self.state["fen"] or ""})
         elif typ in ("played", "status", "error"):
             print("[bridge]", typ, obj.get("uci") or obj.get("message") or "", flush=True)
         else:

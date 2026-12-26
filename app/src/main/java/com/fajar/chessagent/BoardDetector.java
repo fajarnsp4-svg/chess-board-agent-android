@@ -3,11 +3,17 @@ package com.fajar.chessagent;
 import org.opencv.core.Core;
 import org.opencv.core.CvType;
 import org.opencv.core.Mat;
+import org.opencv.core.MatOfPoint;
+import org.opencv.core.MatOfPoint2f;
 import org.opencv.core.Point;
 import org.opencv.core.Rect;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
 import org.opencv.imgproc.Imgproc;
+import org.opencv.imgproc.TermCriteria;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Deteksi papan & bidak adaptif-tema tanpa model latihan eksternal.
@@ -48,6 +54,8 @@ public final class BoardDetector {
     public static final class Prototypes {
         public final float[][] proto = new float[14][FEAT];
         public final int[] counts = new int[14];
+        /** Rata-rata jarak leave-one-out saat belajar; kecil = FEN cocok dengan visual papan. */
+        public float quality = 1f;
     }
 
     public static final class Observation {
@@ -168,10 +176,15 @@ public final class BoardDetector {
         Prototypes p = new Prototypes();
         Mat warped = warp(rgba, logicalCorners);
         try {
+            float[][] feats = new float[64][];
+            int[] idxOf = new int[64];
             for (int r = 0; r < 8; r++) {
                 for (int c = 0; c < 8; c++) {
-                    int idx = protoIndex(start.board[r * 8 + c], ((r + c) % 2) == 0);
+                    int sq = r * 8 + c;
+                    int idx = protoIndex(start.board[sq], ((r + c) % 2) == 0);
                     float[] f = feature(warped, r, c);
+                    feats[sq] = f;
+                    idxOf[sq] = idx;
                     for (int j = 0; j < FEAT; j++) p.proto[idx][j] += f[j];
                     p.counts[idx]++;
                 }
@@ -184,6 +197,22 @@ public final class BoardDetector {
             for (int i = 0; i < 14; i++) {
                 if (p.counts[i] == 0) System.arraycopy(p.proto[0], 0, p.proto[i], 0, FEAT);
             }
+            // Leave-one-out: bila FEN salah, satu kelas berisi bidak berbeda → jarak naik.
+            double err = 0;
+            int n = 0;
+            for (int sq = 0; sq < 64; sq++) {
+                int idx = idxOf[sq];
+                if (p.counts[idx] < 2) continue;
+                float[] f = feats[sq];
+                float[] other = new float[FEAT];
+                int cnt = p.counts[idx];
+                for (int j = 0; j < FEAT; j++) {
+                    other[j] = (p.proto[idx][j] * cnt - f[j]) / (cnt - 1);
+                }
+                err += distance(f, other);
+                n++;
+            }
+            p.quality = n > 0 ? (float) (err / n) : 1f;
         } finally {
             warped.release();
         }
@@ -232,5 +261,201 @@ public final class BoardDetector {
         float avg = (float) (total / 64.0);
         float conf = Math.max(0f, Math.min(1f, 1f - avg / 0.12f));
         return new Observation(board, conf, dist);
+    }
+
+    /**
+     * Deteksi otomatis 4 sudut papan [TL,TR,BR,BL] dalam koordinat frame asli.
+     * Strategi: 7x7 inner chessboard corners (OpenCV) + fallback kontur 4-sudut.
+     * Mengembalikan null bila tidak ada kandidat yang meyakinkan.
+     */
+    public static float[] findBoardCorners(Mat rgba) {
+        if (!init()) return null;
+        int W = rgba.width(), H = rgba.height();
+        float baseScale = Math.min(1f, 640f / Math.max(W, H));
+        int bw = Math.max(128, (int) (W * baseScale));
+        int bh = Math.max(128, (int) (H * baseScale));
+        Mat small = new Mat();
+        Imgproc.resize(rgba, small, new Size(bw, bh), 0, 0, Imgproc.INTER_AREA);
+        Mat gray = new Mat();
+        Imgproc.cvtColor(small, gray, Imgproc.COLOR_RGBA2GRAY);
+        try {
+            // 1) Chessboard 8x8 = 7x7 sudut dalam
+            float[] subScales = {1f, 0.75f, 0.55f};
+            for (float ss : subScales) {
+                int gw = Math.max(96, (int) (bw * ss));
+                int gh = Math.max(96, (int) (bh * ss));
+                Mat g = new Mat();
+                if (ss == 1f) g = gray;
+                else Imgproc.resize(gray, g, new Size(gw, gh), 0, 0, Imgproc.INTER_AREA);
+                try {
+                    Mat otsu = new Mat();
+                    Imgproc.threshold(g, otsu, 0, 255,
+                            Imgproc.THRESH_BINARY + Imgproc.THRESH_OTSU);
+                    Mat[] variants = {g, otsu};
+                    int[] flagSets = ss == 1f
+                            ? new int[]{
+                                    Imgproc.CALIB_CB_ADAPTIVE_THRESH + Imgproc.CALIB_CB_NORMALIZE_IMAGE
+                                            + Imgproc.CALIB_CB_FAST_CHECK,
+                                    Imgproc.CALIB_CB_ADAPTIVE_THRESH + Imgproc.CALIB_CB_NORMALIZE_IMAGE}
+                            : new int[]{
+                                    Imgproc.CALIB_CB_ADAPTIVE_THRESH + Imgproc.CALIB_CB_NORMALIZE_IMAGE
+                                            + Imgproc.CALIB_CB_FAST_CHECK};
+                    float[] q = null;
+                    for (Mat m : variants) {
+                        for (int flags : flagSets) {
+                            MatOfPoint2f corners = new MatOfPoint2f();
+                            boolean found = Imgproc.findChessboardCorners(m, new Size(7, 7), corners, flags);
+                            if (found) {
+                                Imgproc.cornerSubPix(g, corners, new Size(3, 3), new Size(-1, -1),
+                                        new TermCriteria(TermCriteria.EPS + TermCriteria.MAX_ITER,
+                                                30, 0.01));
+                                Point[] pts = corners.toArray();
+                                if (pts.length == 49) {
+                                    // Ekstrapolasi satu petak keluar dari grid 7x7 sudut dalam
+                                    float inv = 1f / (baseScale * ss);
+                                    Point tl = pts[0], tr = pts[6], br = pts[48], bl = pts[42];
+                                    float topDx = (tr.x - tl.x) / 6f, topDy = (tr.y - tl.y) / 6f;
+                                    float botDx = (br.x - bl.x) / 6f, botDy = (br.y - bl.y) / 6f;
+                                    float leftDx = (bl.x - tl.x) / 6f, leftDy = (bl.y - tl.y) / 6f;
+                                    float rightDx = (br.x - tr.x) / 6f, rightDy = (br.y - tr.y) / 6f;
+                                    q = new float[]{
+                                            (tl.x - topDx - leftDx) * inv,
+                                            (tl.y - topDy - leftDy) * inv,
+                                            (tr.x + topDx - rightDx) * inv,
+                                            (tr.y + topDy - rightDy) * inv,
+                                            (br.x + botDx + rightDx) * inv,
+                                            (br.y + botDy + rightDy) * inv,
+                                            (bl.x - botDx + leftDx) * inv,
+                                            (bl.y - botDy + leftDy) * inv
+                                    };
+                                }
+                            }
+                            corners.release();
+                            if (q != null && validQuad(q, W, H)) {
+                                otsu.release();
+                                return q;
+                            }
+                            q = null;
+                        }
+                    }
+                    otsu.release();
+                } finally {
+                    if (g != gray) g.release();
+                }
+            }
+
+            // 2) Fallback: kontur persegi terbesar (tepi papan / bidang papan)
+            Mat blur = new Mat();
+            Imgproc.GaussianBlur(gray, blur, new Size(3, 3), 0);
+            Mat[] masks = new Mat[3];
+            masks[0] = new Mat();
+            Imgproc.Canny(blur, masks[0], 35, 110);
+            Imgproc.dilate(masks[0], masks[0],
+                    Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(3, 3)));
+            masks[1] = new Mat();
+            Imgproc.Canny(blur, masks[1], 25, 80);
+            Imgproc.morphologyEx(masks[1], masks[1], Imgproc.MORPH_CLOSE,
+                    Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(7, 7)));
+            masks[2] = new Mat();
+            Imgproc.adaptiveThreshold(gray, masks[2], 255,
+                    Imgproc.ADAPTIVE_THRESH_MEAN_C, Imgproc.THRESH_BINARY, 31, 10);
+            Imgproc.morphologyEx(masks[2], masks[2], Imgproc.MORPH_GRADIENT,
+                    Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(3, 3)));
+
+            float[] best = null;
+            double bestScore = 0;
+            double minArea = 0.05 * bw * bh;
+            for (Mat mask : masks) {
+                List<MatOfPoint> contours = new ArrayList<>();
+                Mat hier = new Mat();
+                Imgproc.findContours(mask, contours, hier, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE);
+                for (MatOfPoint c : contours) {
+                    double area = Imgproc.contourArea(c);
+                    if (area < minArea) continue;
+                    MatOfPoint2f c2 = new MatOfPoint2f(c.toArray());
+                    MatOfPoint2f approx = new MatOfPoint2f();
+                    double peri = Core.arcLength(c2, true);
+                    Imgproc.approxPolyDP(c2, approx, 0.03 * peri, true);
+                    Point[] ap = approx.toArray();
+                    c2.release(); approx.release();
+                    if (ap.length != 4) continue;
+                    MatOfPoint2f convex = new MatOfPoint2f(ap);
+                    boolean isConv = Imgproc.isContourConvex(convex);
+                    convex.release();
+                    if (!isConv) continue;
+                    float[] q = orderQuad(ap, 1f / baseScale);
+                    if (!validQuad(q, W, H)) continue;
+                    double score = quadArea(q) * squareness(q);
+                    if (score > bestScore) { bestScore = score; best = q; }
+                }
+                hier.release();
+                mask.release();
+            }
+            blur.release();
+            return best;
+        } finally {
+            gray.release();
+            small.release();
+        }
+    }
+
+    /** Urutkan 4 titik ke [TL,TR,BR,BL] lalu skalakan ke koordinat frame asli. */
+    private static float[] orderQuad(Point[] p, float scale) {
+        int tl = 0, tr = 1, br = 2, bl = 3;
+        for (int i = 1; i < 4; i++) {
+            if (p[i].x + p[i].y < p[tl].x + p[tl].y) tl = i;
+            if (p[i].x - p[i].y > p[tr].x - p[tr].y) tr = i;
+            if (p[i].x + p[i].y > p[br].x + p[br].y) br = i;
+            if (p[i].x - p[i].y < p[bl].x - p[bl].y) bl = i;
+        }
+        int[] order = {tl, tr, br, bl};
+        float[] q = new float[8];
+        for (int i = 0; i < 4; i++) {
+            q[i * 2] = (float) p[order[i]].x * scale;
+            q[i * 2 + 1] = (float) p[order[i]].y * scale;
+        }
+        return q;
+    }
+
+    private static double quadArea(float[] q) {
+        double s = 0;
+        for (int i = 0; i < 4; i++) {
+            int j = (i + 1) % 4;
+            s += q[i * 2] * q[j * 2 + 1] - q[j * 2] * q[i * 2 + 1];
+        }
+        return Math.abs(s) * 0.5;
+    }
+
+    private static double squareness(float[] q) {
+        double min = Double.MAX_VALUE, max = 0;
+        for (int i = 0; i < 4; i++) {
+            int j = (i + 1) % 4;
+            double dx = q[j * 2] - q[i * 2], dy = q[j * 2 + 1] - q[i * 2 + 1];
+            double len = Math.hypot(dx, dy);
+            min = Math.min(min, len); max = Math.max(max, len);
+        }
+        return max > 0 ? min / max : 0;
+    }
+
+    private static boolean validQuad(float[] q, int W, int H) {
+        double area = quadArea(q);
+        if (area < 0.04 * W * H || area > 0.98 * W * H) return false;
+        if (squareness(q) < 0.55) return false;
+        for (int i = 0; i < 8; i += 2) {
+            if (q[i] < -0.05 * W || q[i] > 1.05 * W) return false;
+            if (q[i + 1] < -0.05 * H || q[i + 1] > 1.05 * H) return false;
+        }
+        // Cek konveksitas (semua cross product bertanda sama)
+        double sign = 0;
+        for (int i = 0; i < 4; i++) {
+            int a = i * 2, b = ((i + 1) % 4) * 2, c = ((i + 2) % 4) * 2;
+            double cross = (q[b] - q[a]) * (q[c + 1] - q[b + 1])
+                    - (q[b + 1] - q[a + 1]) * (q[c] - q[b]);
+            if (Math.abs(cross) < 1e-6) continue;
+            double s = Math.signum(cross);
+            if (sign == 0) sign = s;
+            else if (s != sign) return false;
+        }
+        return sign != 0;
     }
 }

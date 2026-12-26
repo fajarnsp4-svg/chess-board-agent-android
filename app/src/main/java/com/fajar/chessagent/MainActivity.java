@@ -49,7 +49,9 @@ public final class MainActivity extends Activity implements AgentController.Stat
                 Toast.makeText(this, "Aktifkan tangkap layar dulu", Toast.LENGTH_SHORT).show();
                 return;
             }
-            startActivity(new Intent(this, CalibrationActivity.class));
+            Toast.makeText(this,
+                    "Buka dulu aplikasi catur, lalu tekan tombol mengambang 'Kalibrasi 4 sudut' "
+                            + "atau 'Auto-kalibrasi' di pojok kanan atas", Toast.LENGTH_LONG).show();
         });
         findViewById(R.id.btnStop).setOnClickListener(v -> {
             AgentController.stop();
@@ -133,6 +135,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
             if (overlayCheck.isChecked()) {
                 OverlayController.show(this,
                         () -> startActivity(new Intent(this, CalibrationActivity.class)),
+                        AgentController::requestAutoCalibrate,
                         () -> {
                             AgentController.stop();
                             stopService(new Intent(this, ScreenCaptureService.class));

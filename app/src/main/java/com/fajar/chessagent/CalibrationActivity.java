@@ -7,6 +7,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.os.Bundle;
+import android.os.Handler;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
@@ -18,14 +19,15 @@ import android.widget.Toast;
 import org.opencv.core.CvType;
 import org.opencv.core.Mat;
 
-/** Kalibrasi 4 sudut papan pada frame beku: TL, TR, BR, BL (urutan layar). */
+/** Kalibrasi 4 sudut papan pada frame langsung: TL, TR, BR, BL (urutan layar). */
 public final class CalibrationActivity extends Activity {
     private static final String[] LABEL = {"TL (kiri-atas)", "TR (kanan-atas)", "BR (kanan-bawah)", "BL (kiri-bawah)"};
     private final float[] taps = new float[8];
     private int tapCount = 0;
-    private Bitmap bmp;
+    private volatile Bitmap bmp;
     private CalView calView;
     private TextView hint;
+    private final Handler refresh = new Handler();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -37,53 +39,66 @@ public final class CalibrationActivity extends Activity {
             return;
         }
         OverlayController.hide();
+        ScreenCaptureService.requestFreshPreview();
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(20, 23, 28));
-        root.setPadding(16, 16, 16, 16);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setPadding(12, 12, 12, 12);
 
         hint = new TextView(this);
         hint.setTextColor(Color.WHITE);
-        hint.setText("Tap 1/4: " + LABEL[0]);
+        hint.setBackgroundColor(Color.argb(190, 20, 23, 28));
+        hint.setPadding(10, 8, 10, 8);
         root.addView(hint);
 
         calView = new CalView(this);
-        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        root.addView(calView, vp);
+        root.addView(calView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView fenLabel = new TextView(this);
-        fenLabel.setText("FEN posisi saat frame ini diambil (untuk mempelajari template bidak):");
-        fenLabel.setTextColor(Color.rgb(200, 210, 225));
-        fenLabel.setPadding(0, 10, 0, 4);
+        fenLabel.setText("FEN posisi yang terlihat di papan (untuk mempelajari template bidak):");
+        fenLabel.setTextColor(Color.rgb(210, 220, 235));
+        fenLabel.setBackgroundColor(Color.argb(190, 20, 23, 28));
+        fenLabel.setPadding(10, 6, 10, 2);
         root.addView(fenLabel);
 
         final EditText fenEdit = new EditText(this);
         fenEdit.setText(AgentSettings.initialFen(this));
         fenEdit.setTextColor(Color.WHITE);
+        fenEdit.setBackgroundColor(Color.argb(210, 30, 34, 42));
         fenEdit.setSingleLine(true);
         root.addView(fenEdit);
 
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button auto = new Button(this);
+        auto.setText("Auto-detect sudut");
+        auto.setOnClickListener(v -> autoDetect());
         Button reset = new Button(this);
         reset.setText("Ulangi tap");
         reset.setOnClickListener(v -> { tapCount = 0; updateHint(); calView.invalidate(); });
-        root.addView(reset);
+        row.addView(auto, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(reset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(row);
 
         Button save = new Button(this);
         save.setText("Simpan & latih template");
         save.setOnClickListener(v -> {
             if (tapCount < 4) {
-                Toast.makeText(this, "Tap ke-4 sudut dulu", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Tap ke-4 sudut dulu (atau tekan Auto-detect)", Toast.LENGTH_SHORT).show();
                 return;
             }
-            AgentSettings.setScreenCorners(this, taps, bmp.getWidth(), bmp.getHeight());
+            Bitmap frame = bmp;
+            if (frame == null) return;
+            AgentSettings.setScreenCorners(this, taps, frame.getWidth(), frame.getHeight());
             String fen = fenEdit.getText().toString().trim();
             if (fen.isEmpty()) fen = ChessRules.start().toFen();
             AgentSettings.setInitialFen(this, fen);
-            Mat m = bitmapToRgba(bmp);
+            Mat m = bitmapToRgba(frame);
             try {
-                boolean ok = AgentController.calibrate(this, m, bmp.getWidth(), bmp.getHeight(), fen);
-                Toast.makeText(this, ok ? "Kalibrasi berhasil" : "Kalibrasi gagal", Toast.LENGTH_SHORT).show();
+                boolean ok = AgentController.calibrate(this, m, frame.getWidth(), frame.getHeight(), fen);
+                Toast.makeText(this, ok ? "Kalibrasi berhasil" : "Kalibrasi gagal (cek FEN)", Toast.LENGTH_SHORT).show();
                 if (ok) finish();
             } finally {
                 m.release();
@@ -93,12 +108,55 @@ public final class CalibrationActivity extends Activity {
 
         setContentView(root);
         updateHint();
+        refresh.postDelayed(this::tick, 300);
+    }
+
+    @Override
+    protected void onDestroy() {
+        refresh.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    private void tick() {
+        Bitmap fresh = ScreenCaptureService.lastFrame;
+        if (fresh != null && (bmp == null || fresh.getWidth() == bmp.getWidth()
+                && fresh.getHeight() == bmp.getHeight())) {
+            bmp = fresh;
+            calView.invalidate();
+        }
+        refresh.postDelayed(this::tick, 300);
+    }
+
+    private void autoDetect() {
+        Bitmap frame = bmp;
+        if (frame == null) return;
+        Mat m = bitmapToRgba(frame);
+        try {
+            float[] q = BoardDetector.findBoardCorners(m);
+            if (q == null) {
+                Toast.makeText(this, "Sudut papan tak terdeteksi; tap 4 sudut manual", Toast.LENGTH_LONG).show();
+                return;
+            }
+            float sx = (float) frame.getWidth() / Math.max(1, ScreenCaptureService.lastFrameFullW);
+            float sy = (float) frame.getHeight() / Math.max(1, ScreenCaptureService.lastFrameFullH);
+            for (int i = 0; i < 8; i += 2) {
+                taps[i] = q[i] * sx;
+                taps[i + 1] = q[i + 1] * sy;
+            }
+            tapCount = 4;
+            updateHint();
+            calView.invalidate();
+            Toast.makeText(this, "4 sudut terdeteksi — cek lingkaran merah, lalu Simpan", Toast.LENGTH_LONG).show();
+        } finally {
+            m.release();
+        }
     }
 
     private void updateHint() {
         hint.setText(tapCount < 4
                 ? "Tap " + (tapCount + 1) + "/4: " + LABEL[tapCount]
-                : "4 sudut terkumpul. Tekan 'Simpan & latih template'.");
+                        + "  (papan catur harus terlihat di layar)"
+                : "4 sudut terkumpul. Cek lingkaran merah, lalu tekan 'Simpan & latih template'.");
     }
 
     private static Mat bitmapToRgba(Bitmap b) {
@@ -126,16 +184,19 @@ public final class CalibrationActivity extends Activity {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float s = Math.min((float) getWidth() / bmp.getWidth(), (float) getHeight() / bmp.getHeight());
+            Bitmap frame = bmp;
+            if (frame == null) return;
+            float s = Math.min((float) getWidth() / frame.getWidth(),
+                    (float) getHeight() / frame.getHeight());
             scale = s;
-            offX = (getWidth() - bmp.getWidth() * s) / 2f;
-            offY = (getHeight() - bmp.getHeight() * s) / 2f;
+            offX = (getWidth() - frame.getWidth() * s) / 2f;
+            offY = (getHeight() - frame.getHeight() * s) / 2f;
             paint.setColor(Color.BLACK);
             canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
             canvas.save();
             canvas.translate(offX, offY);
             canvas.scale(s, s);
-            canvas.drawBitmap(bmp, 0, 0, null);
+            canvas.drawBitmap(frame, 0, 0, null);
             canvas.restore();
 
             for (int i = 0; i < tapCount; i++) {
@@ -154,11 +215,13 @@ public final class CalibrationActivity extends Activity {
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
+            Bitmap frame = bmp;
+            if (frame == null) return super.onTouchEvent(ev);
             if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && tapCount < 4) {
                 float sx = (ev.getX() - offX) / scale;
                 float sy = (ev.getY() - offY) / scale;
-                taps[tapCount * 2] = Math.max(0, Math.min(bmp.getWidth(), sx));
-                taps[tapCount * 2 + 1] = Math.max(0, Math.min(bmp.getHeight(), sy));
+                taps[tapCount * 2] = Math.max(0, Math.min(frame.getWidth(), sx));
+                taps[tapCount * 2 + 1] = Math.max(0, Math.min(frame.getHeight(), sy));
                 tapCount++;
                 updateHint();
                 invalidate();

@@ -17,7 +17,7 @@ public final class OverlayController {
 
     private OverlayController() {}
 
-    public static boolean show(Context ctx, Runnable onCalibrate, Runnable onStop) {
+    public static boolean show(Context ctx, Runnable onCalibrate, Runnable onAuto, Runnable onStop) {
         hide();
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(ctx)) return false;
         WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
@@ -26,8 +26,15 @@ public final class OverlayController {
         box.setBackgroundColor(Color.argb(210, 20, 23, 28));
         box.setPadding(10, 10, 10, 10);
 
+        Button auto = new Button(ctx);
+        auto.setText("Auto-kalibrasi");
+        auto.setTextColor(Color.WHITE);
+        auto.setBackgroundColor(Color.rgb(40, 130, 90));
+        auto.setOnClickListener(v -> onAuto.run());
+        box.addView(auto);
+
         Button cal = new Button(ctx);
-        cal.setText("Kalibrasi");
+        cal.setText("Kalibrasi 4 sudut");
         cal.setTextColor(Color.WHITE);
         cal.setBackgroundColor(Color.rgb(45, 95, 160));
         cal.setOnClickListener(v -> onCalibrate.run());

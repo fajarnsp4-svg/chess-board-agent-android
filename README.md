@@ -2,7 +2,7 @@
 
 APK agen catur **tanpa root** untuk mendeteksi papan & langkah di app catur lain (lintas app), lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Dirancang bekerja bersama **STB sebagai agent bridge** antara perangkat arena (iQOO non-root / Mi 17) dan engine (Stockfish di STB atau via ADB di Mi 17).
 
-Versi: **1.0.0** (`versionCode 1`), `arm64-v8a`, `minSdk 26`, `targetSdk 34`.
+Versi: **1.0.2** (`versionCode 3`), `arm64-v8a`, `minSdk 26`, `targetSdk 34`.
 
 ## Cara kerja
 
@@ -50,21 +50,24 @@ Template bidak dipelajari dari **1 frame posisi awal yang FEN-nya diketahui** (1
    python3 stb/bridge.py --external
    ```
 3. Di APK: **1. Beri izin** (Aksesibilitas + Overlay), isi alamat STB, pilih sisi (Putih / Hitam), lalu **2. Aktifkan tangkap layar & mulai**.
-4. Buka app catur, mulai partai baru, kembali ke agen, tekan **3. Kalibrasi 4 sudut papan**: tap sudut **TL → TR → BR → BL** pada frame beku, isi FEN posisi frame itu (default = posisi awal), simpan.
-5. Kembali ke app catur. Agen mendeteksi langkah lawan → STB menghitung balasan → agen men-drag bidak.
+4. **Buka app catur yang menampilkan papan** (biarkan tetap di layar). Kalibrasi bisa dilakukan dua cara:
+   - **Otomatis**: agen mendeteksi sudut papan dari frame langsung (stabil 2 frame) dan mempelajari template memakai FEN dari STB (`get_fen`). Atau tekan tombol mengambang **「Auto-kalibrasi」** di pojok kanan atas untuk memicu sekarang. Status akan menampilkan `Auto-kalibrasi OK`.
+   - **Manual 4 sudut** (paling akurat): dari app catur, tekan tombol mengambang **「Kalibrasi 4 sudut」** → tap **TL → TR → BR → BL** (atau tekan **「Auto-detect sudut」** lalu koreksi lingkaran merah) → periksa FEN yang terlihat → **「Simpan & latih template」**.
+   > Tombol **「3. Kalibrasi 4 sudut papan」** di MainActivity tidak membuka kalibrasi langsung, karena saat itu yang tertangkap adalah layar agen sendiri. Gunakan tombol mengambang dari dalam app catur.
+5. Agen mendeteksi langkah lawan → STB menghitung balasan → agen men-drag bidak.
 
-Catatan sisi: pilih **Hitam** bila papan diputar 180° (hitam di bawah); kalibrasi otomatis memetakan sudut ke [a8, h8, h1, a1].
+Catatan sisi: orientasi (Putih/Hitam di bawah) juga dipilih otomatis saat auto-kalibrasi dengan membandingkan kualitas kecocokan kedua orientasi; tombol manual tetap bisa dipakai bila deteksi gagal.
 
 ## Protokol WebSocket (`/ws`, JSON)
 
 | Arah | Pesan | Isi |
 | --- | --- | --- |
-| HP → STB | `hello` | `role`, `fen`, `side` |
+| HP → STB | `hello` / `get_fen` | `role`, `fen`, `side` / minta FEN terkini untuk auto-kalibrasi |
 | HP → STB | `opponent_move` | `uci`, `fen` (setelah langkah lawan), `confidence` |
 | HP → STB | `played` / `status` / `desync` / `error` | diagnostik; `desync` memicu `resync` |
 | STB → HP | `play` | `uci` langkah yang harus dijalankan agen |
-| STB → HP | `resync` | `fen` paksa |
-| STB → HP | `calibrate` | buka ulang UI kalibrasi |
+| STB → HP | `resync` / `fen` | `fen` paksa / FEN untuk auto-kalibrasi |
+| STB → HP | `calibrate` | picu auto-kalibrasi (opsional `fen`) |
 
 HTTP di port sama: `GET /state`, `POST /play` dengan `{"uci":"e2e4"}`. Koneksi `ws://.../ws?role=engine` bisa dipakai perangkat/APK engine eksternal (mengirim `{"type":"bestmove","uci":"..."}`).
 
@@ -106,11 +109,12 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`):
 | --- | --- |
 | `app/src/main/java/com/fajar/chessagent/MainActivity.java` | izin, koneksi STB, status |
 | `.../ScreenCaptureService.java` | MediaProjection + ImageReader → frame OpenCV |
-| `.../BoardDetector.java` | warp perspektif, fitur petak, 14 prototipe, deteksi |
+| `.../BoardDetector.java` | warp perspektif, fitur petak, 14 prototipe, deteksi, auto-deteksi 4 sudut |
 | `.../ChessRules.java` | FEN, legal moves, perft, UCI (murni Java) |
 | `.../AgentController.java` | state machine deteksi + WebSocket + eksekusi |
 | `.../AgentAccessibilityService.java` | `dispatchGesture` tap/drag |
 | `.../CalibrationActivity.java` | tap 4 sudut + latih template dari FEN |
 | `.../AgentSettings.java`, `OverlayController.java` | preferensi & tombol mengambang |
 | `stb/bridge.py` | agent bridge WebSocket + UCI + ADB (stdlib Python) |
+| `stb/mi17_webview_bridge.py`, `stb/mi17_engine_loop.py` | CDP WebView + loop otomatis iQOO ↔ STB ↔ Mi 17 |
 | `app/src/test/.../ChessRulesTest.java` | tes perft & UCI |

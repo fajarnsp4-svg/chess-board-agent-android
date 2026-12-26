@@ -45,9 +45,15 @@ public final class AgentController {
     private volatile String stbUrl;
     private volatile boolean whiteBottom = true;
     private volatile BoardDetector.Prototypes protos;
+    private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
+    private volatile boolean autoCalRequest = false;
+    private volatile boolean autoCalBusy = false;
     private final Object lock = new Object();
     private ChessRules state = ChessRules.start();
     private long lastStatusAt = 0;
+    private long lastAutoTry = 0;
+    private float[] autoCandidate = null;
+    private int autoStable = 0;
 
     private AgentController(Context ctx, String url, boolean whiteBottom) {
         this.app = ctx.getApplicationContext();
@@ -129,6 +135,59 @@ public final class AgentController {
         }
     }
 
+    /** Minta auto-kalibrasi pada frame berikutnya (dipanggil dari tombol overlay/UI). */
+    public static void requestAutoCalibrate() {
+        AgentController c = instance;
+        if (c == null) { status("Agen belum jalan"); return; }
+        c.autoCalRequest = true;
+        status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
+    }
+
+    /**
+     * Auto-kalibrasi: deteksi 4 sudut papan dari frame, pilih orientasi & pelajari
+     * prototipe bidak berdasarkan FEN yang diketahui (dari STB / FEN awal).
+     */
+    public static synchronized boolean autoCalibrate(Context ctx, Mat frame, int w, int h, String fen) {
+        AgentController c = instance;
+        if (c == null) return false;
+        c.autoCalRequest = false; // percobaan sekali jalan; background tetap mencoba berkala
+        float[] quad = BoardDetector.findBoardCorners(frame);
+        if (quad == null) {
+            status("Auto-kalibrasi: papan tidak terdeteksi (pakai kalibrasi manual 4 sudut)");
+            return false;
+        }
+        try {
+            BoardDetector.Prototypes pW = BoardDetector.learn(frame, AgentSettings.logicalCorners(quad, true), fen);
+            BoardDetector.Prototypes pB = BoardDetector.learn(frame, AgentSettings.logicalCorners(quad, false), fen);
+            boolean wb = pW.quality <= pB.quality;
+            BoardDetector.Prototypes best = wb ? pW : pB;
+            if (best.quality > 0.12f) {
+                status("Auto-kalibrasi: FEN tidak cocok dengan papan (q=" + String.format("%.3f", best.quality)
+                        + "); cek FEN / kalibrasi manual");
+                return false;
+            }
+            AgentSettings.setScreenCorners(ctx, quad, w, h);
+            AgentSettings.setWhiteBottom(ctx, wb);
+            AgentSettings.setInitialFen(ctx, fen);
+            synchronized (c.lock) {
+                c.whiteBottom = wb;
+                c.protos = best;
+                c.state = ChessRules.fromFen(fen);
+                c.awaitingBoard = false;
+            }
+            c.autoCalRequest = false;
+            c.autoStable = 0;
+            c.autoCandidate = null;
+            c.send("hello", "fen", c.state.toFen(), "side", wb ? "w" : "b");
+            status("Auto-kalibrasi OK (" + (wb ? "Putih bawah" : "Hitam bawah")
+                    + ", q=" + String.format("%.3f", best.quality) + ")");
+            return true;
+        } catch (Throwable t) {
+            status("Auto-kalibrasi gagal: " + t.getMessage());
+            return false;
+        }
+    }
+
     public static String currentFen() {
         AgentController c = instance;
         if (c == null) return ChessRules.start().toFen();
@@ -146,6 +205,7 @@ public final class AgentController {
                     status("Terhubung ke STB " + stbUrl);
                     sendRaw("{\"type\":\"hello\",\"fen\":\"" + currentFen() + "\","
                             + "\"side\":\"" + (whiteBottom ? "w" : "b") + "\"}");
+                    sendRaw("{\"type\":\"get_fen\"}");
                 }
 
                 @Override
@@ -204,21 +264,29 @@ public final class AgentController {
                     executePlay(uci);
                     break;
                 }
-                case "resync": {
+                case "resync":
+                case "fen": {
                     String fen = o.optString("fen", "");
                     if (!fen.isEmpty()) {
-                        synchronized (lock) {
-                            state = ChessRules.fromFen(fen);
-                            awaitingBoard = false;
-                        }
-                        status("Resync FEN dari STB: " + fen);
+                        try {
+                            ChessRules.fromFen(fen); // validasi
+                            pendingFen = fen;
+                            if (!AgentSettings.hasCalibration(app)) AgentSettings.setInitialFen(app, fen);
+                            if (type.equals("resync")) {
+                                synchronized (lock) {
+                                    state = ChessRules.fromFen(fen);
+                                    awaitingBoard = false;
+                                }
+                                status("Resync FEN dari STB: " + fen);
+                            }
+                        } catch (Exception ignored) { }
                     }
                     break;
                 }
                 case "calibrate": {
-                    Intent i = new Intent(app, CalibrationActivity.class);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    app.startActivity(i);
+                    String fen = o.optString("fen", "");
+                    if (!fen.isEmpty()) pendingFen = fen;
+                    autoCalRequest = true;
                     break;
                 }
                 default:
@@ -266,7 +334,44 @@ public final class AgentController {
         return true;
     }
 
+    private static boolean sameQuad(float[] a, float[] b) {
+        for (int i = 0; i < 8; i++) if (Math.abs(a[i] - b[i]) > 18f) return false;
+        return true;
+    }
+
     private void processFrame(Mat rgba, int w, int h) {
+        // Auto-kalibrasi saat belum ada kalibrasi (atau diminta tombol/STB).
+        boolean needAuto = autoCalRequest || !AgentSettings.hasCalibration(app);
+        if (needAuto && !autoCalBusy) {
+            long now = System.currentTimeMillis();
+            if (autoCalRequest || now - lastAutoTry > 1200) {
+                lastAutoTry = now;
+                autoCalBusy = true;
+                try {
+                    if (autoCalRequest) {
+                        autoCalibrate(app, rgba, w, h,
+                                pendingFen != null ? pendingFen : AgentSettings.initialFen(app));
+                    } else {
+                        float[] q = BoardDetector.findBoardCorners(rgba);
+                        if (q == null) {
+                            autoCandidate = null;
+                            autoStable = 0;
+                        } else if (autoCandidate != null && sameQuad(q, autoCandidate)) {
+                            autoStable++;
+                            if (autoStable >= 2) {
+                                autoCalibrate(app, rgba, w, h,
+                                        pendingFen != null ? pendingFen : AgentSettings.initialFen(app));
+                            }
+                        } else {
+                            autoCandidate = q;
+                            autoStable = 1;
+                        }
+                    }
+                } finally {
+                    autoCalBusy = false;
+                }
+            }
+        }
         BoardDetector.Prototypes p = protos;
         float[] screen = AgentSettings.screenCorners(app);
         if (p == null || screen == null || screen.length != 8) return;

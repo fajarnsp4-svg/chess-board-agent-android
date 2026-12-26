@@ -37,6 +37,10 @@ public final class ScreenCaptureService extends Service {
 
     /** Frame terakhir (downscale untuk kalibrasi), diakses dari CalibrationActivity. */
     public static volatile Bitmap lastFrame = null;
+    /** Berubah tiap kali lastFrame diperbarui; dipakai untuk menunggu frame segar. */
+    public static volatile long previewSeq = 0;
+    /** Ukuran frame penuh sebelum downscale (untuk memetakan hasil auto-detect ke lastFrame). */
+    public static volatile int lastFrameFullW = 0, lastFrameFullH = 0;
 
     private MediaProjection projection;
     private MediaProjection.Callback projectionCallback;
@@ -141,6 +145,8 @@ public final class ScreenCaptureService extends Service {
     private static volatile long previewTs = 0;
     private static long lastFrameTs() { return previewTs; }
 
+    public static void requestFreshPreview() { previewTs = 0; }
+
     private static void updatePreview(Mat rgba, int w, int h) {
         previewTs = System.currentTimeMillis();
         try {
@@ -149,22 +155,25 @@ public final class ScreenCaptureService extends Service {
             int tw = Math.max(1, (int) (w * scale));
             int th = Math.max(1, (int) (h * scale));
             byte[] argb = new byte[tw * th * 4];
-            // Konversi RGBA -> ARGB untuk Bitmap
+            // OpenCV Mat = RGBA; Bitmap ARGB_8888 (little-endian) = [B,G,R,A]
             Mat small = new Mat();
             org.opencv.imgproc.Imgproc.resize(rgba, small, new org.opencv.core.Size(tw, th));
             byte[] raw = new byte[tw * th * 4];
             small.get(0, 0, raw);
             for (int i = 0; i < raw.length; i += 4) {
-                argb[i] = raw[i + 3];
-                argb[i + 1] = raw[i];
-                argb[i + 2] = raw[i + 1];
-                argb[i + 3] = raw[i + 2];
+                argb[i]     = raw[i + 2]; // B
+                argb[i + 1] = raw[i + 1]; // G
+                argb[i + 2] = raw[i];     // R
+                argb[i + 3] = raw[i + 3]; // A
             }
             small.release();
             Bitmap bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
             bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(argb)
                     .order(java.nio.ByteOrder.LITTLE_ENDIAN));
+            lastFrameFullW = w;
+            lastFrameFullH = h;
             lastFrame = bmp;
+            previewSeq++;
         } catch (Throwable ignored) { }
     }
 
