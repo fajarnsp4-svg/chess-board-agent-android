@@ -68,6 +68,25 @@ Catatan sisi: pilih **Hitam** bila papan diputar 180° (hitam di bawah); kalibra
 
 HTTP di port sama: `GET /state`, `POST /play` dengan `{"uci":"e2e4"}`. Koneksi `ws://.../ws?role=engine` bisa dipakai perangkat/APK engine eksternal (mengirim `{"type":"bestmove","uci":"..."}`).
 
+## Opsi lanjutan: engine = APK `com.fajar.catur` di Mi 17 (WebView + Stockfish 19 Full)
+
+Karena `fajarnsp4-svg/chess-vs-cpu-android` berbasis WebView dan build terpasangnya ber-flag `DEBUGGABLE`, STB bisa mengendalikannya **langsung lewat Chrome DevTools Protocol (CDP)** tanpa vision dan tanpa gesture di Mi 17:
+
+```text
+[iQOO: APK agen] --opponent_move--> [STB] --CDP Runtime.evaluate--> [Mi 17: com.fajar.catur]
+       ◀────────────── play <bestmove> ──────────────┘  (Stockfish 19 Full di dalam app)
+```
+
+`stb/mi17_webview_bridge.py` (stdlib Python) melakukan:
+- temukan socket `webview_devtools_remote_<pid>` → `adb forward` → WS CDP ke halaman `appassets.androidplatform.net/assets/index.html`;
+- `setup --side w|b`: set `#side` + `resetGame()` (papan awal + sisi);
+- `feed <uci>`: panggil `doPlayerMove(m)` dengan legal move dari `engine.js`, lalu tunggu `caturGames[0].moves` mencatat balasan `mover === cpuSide` → kembalikan `bestmove` UCI;
+- `state` / `serve` (JSON per baris via stdin untuk integrasi dengan `bridge.py`).
+
+**Pemetaan sisi:** di `com.fajar.catur`, `playerSide` = sisi yang langkahnya di-*feed* (yaitu bot lawan yang terdeteksi di iQOO), `cpuSide` = sisi engine yang membalas (sisi agen iQOO). Jadi kalau agen iQOO main Putih, set `setup --side b`.
+
+**Batasan penting dari kode app:** `MainActivity.onPause()` mengirim `stop` ke Stockfish dan `window.onAppPause()` membatalkan pencarian saat app masuk background. Jadi `com.fajar.catur` **harus tetap foreground** saat menunggu `bestmove` (bisa pakai `--launch`, atau patch app agar tidak stop saat di-daemonkan). Flag `DEBUGGABLE` juga wajib; kalau nanti pakai build release, tambahkan `setWebContentsDebuggingEnabled(true)` di `MainActivity` atau ganti ke bridge HTTP langsung di repo app tersebut.
+
 ## Build & pengujian
 
 CI GitHub Actions (`.github/workflows/build-apk.yml`):

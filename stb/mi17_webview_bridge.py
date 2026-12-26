@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Kontrol APK `com.fajar.catur` (WebView + Stockfish 19 Full) di Mi 17 root lewat CDP.
+
+Tanpa rebuild APK: memanfaatkan WebView remote debugging yang aktif otomatis pada
+build DEBUGGABLE (com.fajar.catur v2.0.17 terpasang punya flag DEBUGGABLE).
+STB jadi orkestrator: dari langkah yang terdeteksi di iQOO, feed ke WebView Mi 17,
+lalu baca balasan Stockfish dari state JS/localStorage — tanpa vision di Mi 17.
+
+Penting: MainActivity.onPause() mengirim `stop` ke Stockfish & window.onAppPause()
+membatalkan pencarian saat app masuk background. Jadi app harus tetap foreground
+saat menunggu bestmove (opsi --launch bila perlu).
+
+Pakai:
+  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 state
+  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 setup --side b
+  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 feed e7e5 --timeout 15
+  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 serve   # stdin JSON per baris
+"""
+
+import argparse
+import base64
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+from bridge import recv_frame  # helper baca frame WebSocket stdlib
+
+
+def send_masked_text(sock, obj):
+    """Client -> server WS frame wajib di-mask (RFC 6455)."""
+    data = (obj if isinstance(obj, str) else json.dumps(obj)).encode("utf-8")
+    n = len(data)
+    hdr = bytes([0x81])
+    if n < 126:
+        hdr += bytes([0x80 | n])
+    elif n < 65536:
+        hdr += bytes([0x80 | 126]) + struct.pack("!H", n)
+    else:
+        hdr += bytes([0x80 | 127]) + struct.pack("!Q", n)
+    mask = os.urandom(4)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+    sock.sendall(hdr + mask + masked)
+
+PKG = "com.fajar.catur"
+
+
+def adb(target, *args, timeout=15):
+    cmd = ["adb", "-s", target] + list(args)
+    return subprocess.check_output(cmd, timeout=timeout).decode("utf-8", "replace")
+
+
+def find_devtools_socket(target):
+    try:
+        out = adb(target, "shell", "su -c 'cat /proc/net/unix'")
+    except subprocess.CalledProcessError:
+        out = adb(target, "shell", "cat", "/proc/net/unix")
+    names = []
+    for line in out.splitlines():
+        if "webview_devtools_remote" in line:
+            name = line.split()[-1]
+            if name.startswith("@"):
+                name = name[1:]
+            names.append(name)
+    if not names:
+        raise RuntimeError("WebView DevTools socket belum ada; buka/jalankan " + PKG + " dulu")
+    return names[0]
+
+
+def foreground_ok(target):
+    try:
+        out = adb(target, "shell", "dumpsys activity activities")
+    except subprocess.CalledProcessError:
+        return None
+    for line in out.splitlines():
+        if "mResumedActivity" in line or "topResumedActivity" in line:
+            return PKG in line
+    return None
+
+
+class Cdp:
+    def __init__(self, target, local_port=9233, launch=False):
+        self.target = target
+        self.local_port = local_port
+        if launch and foreground_ok(target) is False:
+            adb(target, "shell", "am", "start", "-n", PKG + "/.MainActivity")
+            time.sleep(1.5)
+        fg = foreground_ok(target)
+        if fg is False:
+            print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
+                  file=sys.stderr, flush=True)
+        self.sock_name = find_devtools_socket(target)
+        adb(target, "forward", "tcp:%d" % local_port, "localabstract:" + self.sock_name)
+        pages = json.loads(urllib.request.urlopen(
+            "http://127.0.0.1:%d/json" % local_port, timeout=5).read().decode())
+        page = None
+        for p in pages:
+            if "appassets.androidplatform.net" in p.get("url", "") or p.get("type") == "page":
+                page = p
+                break
+        if not page:
+            raise RuntimeError("Halaman WebView tak ditemukan di /json")
+        url = page["webSocketDebuggerUrl"]
+        path = url.split("127.0.0.1:%d" % local_port, 1)[-1] if "127.0.0.1:%d" % local_port in url else "/devtools/page/" + page["id"]
+        self.sock = socket.create_connection(("127.0.0.1", local_port), timeout=8)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = ("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\n"
+               "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+               % (local_port, key))
+        self.sock.sendall(req.encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self.sock.recv(4096)
+        if b"101" not in head.split(b"\r\n")[0]:
+            raise RuntimeError("CDP handshake gagal: " + head[:200].decode("latin1"))
+        self.seq = 0
+
+    def eval(self, expr):
+        self.seq += 1
+        mid = self.seq
+        send_masked_text(self.sock, {"id": mid, "method": "Runtime.evaluate",
+                              "params": {"expression": expr, "returnByValue": True,
+                                         "awaitPromise": True}})
+        self.sock.settimeout(20)
+        while True:
+            op, payload = recv_frame(self.sock)
+            if op != 0x1:
+                continue
+            msg = json.loads(payload.decode("utf-8"))
+            if msg.get("id") != mid:
+                continue
+            if "error" in msg:
+                raise RuntimeError("CDP error: " + str(msg["error"]))
+            res = msg.get("result", {}).get("result", {})
+            if "exceptionDetails" in msg.get("result", {}):
+                raise RuntimeError("JS exception: " + str(msg["result"]["exceptionDetails"]))
+            return res.get("value")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+STATE_JS = """(()=>{
+  let games=[]; try{games=JSON.parse(localStorage.getItem('caturGames')||'[]');}catch(e){}
+  const last = games.length && games[0].moves ? games[0].moves[games[0].moves.length-1] : null;
+  return JSON.stringify({
+    fen: boardToFen(), turn, playerSide, cpuSide, viewSide, gameOver,
+    lastMove, thinking: (document.getElementById('thinking')||{}).textContent||'',
+    status: (document.getElementById('status')||{}).textContent||'',
+    lastRecordedUci: last ? last.uci : null,
+    lastRecordedMover: last ? last.mover : null,
+    moves: games.length ? games[0].moves.slice(-8).map(x=>({uci:x.uci,mover:x.mover})) : []
+  });
+})()"""
+
+
+def cmd_state(c):
+    return json.loads(c.eval(STATE_JS))
+
+
+def cmd_setup(c, side):
+    """Set sisi 'pemain' (= lawan yang langkahnya terdeteksi di iQOO) lalu reset papan."""
+    side = side.lower()
+    if side not in ("w", "b"):
+        raise ValueError("side harus w atau b")
+    return c.eval("""(()=>{
+      const sel=document.getElementById('side');
+      if(sel){ sel.value='%s'; sel.dispatchEvent(new Event('change',{bubbles:true})); }
+      else { playerSide='%s'; cpuSide=playerSide==='w'?'b':'w'; viewSide=playerSide; resetGame(); }
+      return JSON.stringify({playerSide, cpuSide, fen: boardToFen()});
+    })()""" % (side, side))
+
+
+def cmd_feed(c, uci, timeout=20):
+    """Masukkan langkah lawan (UCI) sebagai langkah 'pemain', tunggu balasan Stockfish."""
+    before = cmd_state(c)
+    moved = c.eval("""(()=>{
+      const uci=%s.toLowerCase();
+      const all=legalMoves(board, turn, {castling, ep, halfmove, fullmove});
+      const m=all.find(x=>moveLabel(x).toLowerCase().replace('=','')===uci);
+      if(!m) return 'ILLEGAL';
+      doPlayerMove(m);
+      return 'OK';
+    })()""" % json.dumps(uci))
+    if moved != "OK":
+        raise RuntimeError("langkah %s illegal untuk FEN %s" % (uci, before["fen"]))
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        time.sleep(0.25)
+        st = cmd_state(c)
+        # Balasan CPU sudah tercatat di caturGames dengan mover == cpuSide
+        if (st["lastRecordedMover"] == st["cpuSide"]
+                and st["lastRecordedUci"]
+                and st["lastRecordedUci"] != before.get("lastRecordedUci")):
+            return {"opponent": uci, "bestmove": st["lastRecordedUci"], "fen": st["fen"], "state": st}
+        if st["gameOver"]:
+            return {"opponent": uci, "bestmove": None, "fen": st["fen"], "gameOver": True, "state": st}
+    raise TimeoutError("Stockfish belum selesai dalam %d dtk; status=%s" % (timeout, st["thinking"]))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--adb", default="100.102.251.34:45405", help="target ADB Mi 17")
+    ap.add_argument("--port", type=int, default=9233, help="port forward CDP lokal")
+    ap.add_argument("--launch", action="store_true", help="bawa com.fajar.catur ke foreground bila belum")
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("state")
+    p_setup = sub.add_parser("setup"); p_setup.add_argument("--side", default="w")
+    p_feed = sub.add_parser("feed"); p_feed.add_argument("uci"); p_feed.add_argument("--timeout", type=int, default=20)
+    sub.add_parser("serve")
+    args = ap.parse_args()
+    if not args.cmd:
+        ap.print_help()
+        sys.exit(1)
+
+    c = Cdp(args.adb, args.port, args.launch)
+    try:
+        if args.cmd == "state":
+            print(json.dumps(cmd_state(c)))
+        elif args.cmd == "setup":
+            print(cmd_setup(c, args.side))
+        elif args.cmd == "feed":
+            print(json.dumps(cmd_feed(c, args.uci, args.timeout)))
+        elif args.cmd == "serve":
+            print("[cdp] siap: kirim JSON per baris {\"cmd\":\"setup\",\"side\":\"b\"} / "
+                  "{\"cmd\":\"feed\",\"uci\":\"e7e5\"} / {\"cmd\":\"state\"}", flush=True)
+            for line in sys.stdin:
+                try:
+                    obj = json.loads(line)
+                    cmd = obj.get("cmd")
+                    if cmd == "state":
+                        out = cmd_state(c)
+                    elif cmd == "setup":
+                        out = json.loads(cmd_setup(c, obj.get("side", "w")))
+                    elif cmd == "feed":
+                        out = cmd_feed(c, obj["uci"], obj.get("timeout", 20))
+                    else:
+                        out = {"error": "unknown cmd"}
+                except Exception as e:
+                    out = {"error": str(e)}
+                print(json.dumps(out), flush=True)
+    finally:
+        c.close()
+
+
+if __name__ == "__main__":
+    main()
