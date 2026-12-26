@@ -91,7 +91,7 @@ Karena `fajarnsp4-svg/chess-vs-cpu-android` berbasis WebView dan build terpasang
 
 CI GitHub Actions (`.github/workflows/build-apk.yml`):
 - `gradle testDebugUnitTest` — regresi aturan catur: perft start (20/400/8902), Kiwipete (48/2039), en passant/promosi (14/191/2812), rokade UCI, Fool's Mate.
-- `gradle assembleDebug` — APK arm64-v8a dengan OpenCV 4.10 + OkHttp.
+- `gradle assembleDebug` — APK arm64-v8a dengan OpenCV 4.9 + OkHttp.
 
 ## Batasan yang perlu diketahui
 - **Tema & animasi**: template dipelajari dari 1 frame; highlight langkah terakhir/efek kuat bisa menurunkan confidence (ambang `MIN_CONFIDENCE = 0.55`). Kalibrasi ulang saat tema/orientasi berubah.
