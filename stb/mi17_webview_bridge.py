@@ -47,10 +47,11 @@ def send_masked_text(sock, obj):
     sock.sendall(hdr + mask + masked)
 
 PKG = "com.fajar.catur"
+ADB_BIN = os.environ.get("ADB", "/opt/platform-tools/adb")  # v1.0.41, jangan pakai adb sistem 1.0.39
 
 
 def adb(target, *args, timeout=15):
-    cmd = ["adb", "-s", target] + list(args)
+    cmd = [ADB_BIN, "-s", target] + list(args)
     return subprocess.check_output(cmd, timeout=timeout).decode("utf-8", "replace")
 
 
@@ -156,6 +157,7 @@ STATE_JS = """(()=>{
     status: (document.getElementById('status')||{}).textContent||'',
     lastRecordedUci: last ? last.uci : null,
     lastRecordedMover: last ? last.mover : null,
+    moveCount: games.length ? games[0].moves.length : 0,
     moves: games.length ? games[0].moves.slice(-8).map(x=>({uci:x.uci,mover:x.mover})) : []
   });
 })()"""
@@ -198,7 +200,7 @@ def cmd_feed(c, uci, timeout=20):
         # Balasan CPU sudah tercatat di caturGames dengan mover == cpuSide
         if (st["lastRecordedMover"] == st["cpuSide"]
                 and st["lastRecordedUci"]
-                and st["lastRecordedUci"] != before.get("lastRecordedUci")):
+                and st["moveCount"] > before.get("moveCount", 0)):
             return {"opponent": uci, "bestmove": st["lastRecordedUci"], "fen": st["fen"], "state": st}
         if st["gameOver"]:
             return {"opponent": uci, "bestmove": None, "fen": st["fen"], "gameOver": True, "state": st}

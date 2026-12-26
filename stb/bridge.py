@@ -221,6 +221,9 @@ class Bridge:
             if obj.get("fen") and obj.get("side") == "b":
                 # Agen memainkan hitam → lawan (putih) sudah jalan lebih dulu
                 print("[bridge] agen sebagai hitam; FEN awal:", obj["fen"], flush=True)
+            if r != "engine" and obj.get("side"):
+                with self.lock:
+                    self.state["side"] = obj.get("side")
             print("[bridge] hello role=", r, "from", sock.getpeername(), flush=True)
         elif typ == "opponent_move":
             fen = obj.get("fen")
