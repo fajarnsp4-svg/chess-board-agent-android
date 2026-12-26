@@ -369,7 +369,7 @@ public final class ChessRules {
         int capSquare = m.to;
 
         if (Character.toUpperCase(moving) == 'P' && m.to == ep && captured == EMPTY) {
-            capSquare = m.from + (white ? 8 : -8);
+            capSquare = (m.from & ~7) + (m.to & 7); // baris asal, kolom tujuan
             captured = board[capSquare];
             board[capSquare] = EMPTY;
         }
