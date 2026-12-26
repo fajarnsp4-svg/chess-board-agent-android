@@ -375,12 +375,12 @@ public final class BoardDetector {
                     if (area < minArea) continue;
                     MatOfPoint2f c2 = new MatOfPoint2f(c.toArray());
                     MatOfPoint2f approx = new MatOfPoint2f();
-                    double peri = Core.arcLength(c2, true);
+                    double peri = Imgproc.arcLength(c2, true);
                     Imgproc.approxPolyDP(c2, approx, 0.03 * peri, true);
                     Point[] ap = approx.toArray();
                     c2.release(); approx.release();
                     if (ap.length != 4) continue;
-                    MatOfPoint2f convex = new MatOfPoint2f(ap);
+                    MatOfPoint convex = new MatOfPoint(ap);
                     boolean isConv = Imgproc.isContourConvex(convex);
                     convex.release();
                     if (!isConv) continue;
