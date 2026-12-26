@@ -315,19 +315,19 @@ public final class BoardDetector {
                                     // Ekstrapolasi satu petak keluar dari grid 7x7 sudut dalam
                                     float inv = 1f / (baseScale * ss);
                                     Point tl = pts[0], tr = pts[6], br = pts[48], bl = pts[42];
-                                    float topDx = (tr.x - tl.x) / 6f, topDy = (tr.y - tl.y) / 6f;
-                                    float botDx = (br.x - bl.x) / 6f, botDy = (br.y - bl.y) / 6f;
-                                    float leftDx = (bl.x - tl.x) / 6f, leftDy = (bl.y - tl.y) / 6f;
-                                    float rightDx = (br.x - tr.x) / 6f, rightDy = (br.y - tr.y) / 6f;
+                                    double topDx = (tr.x - tl.x) / 6.0, topDy = (tr.y - tl.y) / 6.0;
+                                    double botDx = (br.x - bl.x) / 6.0, botDy = (br.y - bl.y) / 6.0;
+                                    double leftDx = (bl.x - tl.x) / 6.0, leftDy = (bl.y - tl.y) / 6.0;
+                                    double rightDx = (br.x - tr.x) / 6.0, rightDy = (br.y - tr.y) / 6.0;
                                     q = new float[]{
-                                            (tl.x - topDx - leftDx) * inv,
-                                            (tl.y - topDy - leftDy) * inv,
-                                            (tr.x + topDx - rightDx) * inv,
-                                            (tr.y + topDy - rightDy) * inv,
-                                            (br.x + botDx + rightDx) * inv,
-                                            (br.y + botDy + rightDy) * inv,
-                                            (bl.x - botDx + leftDx) * inv,
-                                            (bl.y - botDy + leftDy) * inv
+                                            (float) ((tl.x - topDx - leftDx) * inv),
+                                            (float) ((tl.y - topDy - leftDy) * inv),
+                                            (float) ((tr.x + topDx - rightDx) * inv),
+                                            (float) ((tr.y + topDy - rightDy) * inv),
+                                            (float) ((br.x + botDx + rightDx) * inv),
+                                            (float) ((br.y + botDy + rightDy) * inv),
+                                            (float) ((bl.x - botDx + leftDx) * inv),
+                                            (float) ((bl.y - botDy + leftDy) * inv)
                                     };
                                 }
                             }
