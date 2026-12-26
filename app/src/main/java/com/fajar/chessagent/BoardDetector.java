@@ -1,5 +1,6 @@
 package com.fajar.chessagent;
 
+import org.opencv.calib3d.Calib3d;
 import org.opencv.core.Core;
 import org.opencv.core.CvType;
 import org.opencv.core.Mat;
@@ -10,7 +11,7 @@ import org.opencv.core.Rect;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
 import org.opencv.imgproc.Imgproc;
-import org.opencv.imgproc.TermCriteria;
+import org.opencv.core.TermCriteria;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -294,17 +295,17 @@ public final class BoardDetector {
                     Mat[] variants = {g, otsu};
                     int[] flagSets = ss == 1f
                             ? new int[]{
-                                    Imgproc.CALIB_CB_ADAPTIVE_THRESH + Imgproc.CALIB_CB_NORMALIZE_IMAGE
-                                            + Imgproc.CALIB_CB_FAST_CHECK,
-                                    Imgproc.CALIB_CB_ADAPTIVE_THRESH + Imgproc.CALIB_CB_NORMALIZE_IMAGE}
+                                    Calib3d.CALIB_CB_ADAPTIVE_THRESH + Calib3d.CALIB_CB_NORMALIZE_IMAGE
+                                            + Calib3d.CALIB_CB_FAST_CHECK,
+                                    Calib3d.CALIB_CB_ADAPTIVE_THRESH + Calib3d.CALIB_CB_NORMALIZE_IMAGE}
                             : new int[]{
-                                    Imgproc.CALIB_CB_ADAPTIVE_THRESH + Imgproc.CALIB_CB_NORMALIZE_IMAGE
-                                            + Imgproc.CALIB_CB_FAST_CHECK};
+                                    Calib3d.CALIB_CB_ADAPTIVE_THRESH + Calib3d.CALIB_CB_NORMALIZE_IMAGE
+                                            + Calib3d.CALIB_CB_FAST_CHECK};
                     float[] q = null;
                     for (Mat m : variants) {
                         for (int flags : flagSets) {
                             MatOfPoint2f corners = new MatOfPoint2f();
-                            boolean found = Imgproc.findChessboardCorners(m, new Size(7, 7), corners, flags);
+                            boolean found = Calib3d.findChessboardCorners(m, new Size(7, 7), corners, flags);
                             if (found) {
                                 Imgproc.cornerSubPix(g, corners, new Size(3, 3), new Size(-1, -1),
                                         new TermCriteria(TermCriteria.EPS + TermCriteria.MAX_ITER,
