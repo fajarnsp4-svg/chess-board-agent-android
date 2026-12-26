@@ -1,0 +1,6 @@
+<resources>
+    <string-array name="side_options">
+        <item>Putih (papan normal)</item>
+        <item>Hitam (papan diputar 180°)</item>
+    </string-array>
+</resources>

@@ -1,0 +1,157 @@
+package com.fajar.chessagent;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/** Setup izin, koneksi STB, kalibrasi, dan status agen. */
+public final class MainActivity extends Activity implements AgentController.StatusListener {
+    private static final int REQ_CAPTURE = 1001;
+    private static final int REQ_OVERLAY = 1002;
+    private static final int REQ_NOTIF = 1003;
+
+    private EditText stbUrlEdit;
+    private Spinner sideSpinner;
+    private CheckBox overlayCheck;
+    private TextView statusText;
+    private android.media.projection.MediaProjectionManager mpm;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        mpm = (android.media.projection.MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+
+        stbUrlEdit = findViewById(R.id.stbUrl);
+        sideSpinner = findViewById(R.id.sideSpinner);
+        overlayCheck = findViewById(R.id.overlayCheck);
+        statusText = findViewById(R.id.statusText);
+
+        stbUrlEdit.setText(Settings.stbUrl(this, "ws://192.168.50.106:8765/ws"));
+        sideSpinner.setSelection(Settings.whiteBottom(this) ? 0 : 1);
+
+        findViewById(R.id.btnPerm).setOnClickListener(v -> requestPermissions());
+        findViewById(R.id.btnCapture).setOnClickListener(v -> requestCapture());
+        findViewById(R.id.btnCalibrate).setOnClickListener(v -> {
+            if (ScreenCaptureService.lastFrame == null) {
+                Toast.makeText(this, "Aktifkan tangkap layar dulu", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            startActivity(new Intent(this, CalibrationActivity.class));
+        });
+        findViewById(R.id.btnStop).setOnClickListener(v -> {
+            AgentController.stop();
+            stopService(new Intent(this, ScreenCaptureService.class));
+        });
+
+        AgentController.setStatusListener(this);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AgentController.setStatusListener(this);
+        appendStatus("Aksesibilitas: " + (isAccessibilityOn() ? "AKTIF" : "BELUM")
+                + " | Overlay: " + (Settings.canDrawOverlays(this) ? "AKTIF" : "BELUM")
+                + " | Agen: " + (AgentController.isRunning() ? "JALAN" : "MATI"));
+    }
+
+    @Override
+    protected void onDestroy() {
+        AgentController.setStatusListener(null);
+        super.onDestroy();
+    }
+
+    private boolean isAccessibilityOn() {
+        String list = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (list == null) return false;
+        ComponentName cn = new ComponentName(this, AgentAccessibilityService.class);
+        return list.contains(cn.flattenToString()) || list.contains(cn.flattenToShortString());
+    }
+
+    private void requestPermissions() {
+        if (!isAccessibilityOn()) {
+            appendStatus("Buka Setelan → Aksesibilitas → Chess Board Agent → aktifkan");
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            if (Build.VERSION.SDK_INT >= 23) {
+                Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivityForResult(i, REQ_OVERLAY);
+            }
+        }
+        Toast.makeText(this, "Beri kedua izin lalu tekan tombol 2", Toast.LENGTH_LONG).show();
+    }
+
+    private void requestCapture() {
+        if (!isAccessibilityOn()) {
+            Toast.makeText(this, "Aksesibilitas belum aktif", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (overlayCheck.isChecked() && !Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Izin overlay belum aktif (matikan centang atau beri izin)", Toast.LENGTH_LONG).show();
+            return;
+        }
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
+            String url = stbUrlEdit.getText().toString().trim();
+            boolean whiteBottom = sideSpinner.getSelectedItemPosition() == 0;
+            Intent i = new Intent(this, ScreenCaptureService.class);
+            i.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode);
+            i.putExtra(ScreenCaptureService.EXTRA_DATA, data);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+            else startService(i);
+            AgentController.start(this, url, whiteBottom);
+            if (overlayCheck.isChecked()) {
+                OverlayController.show(this,
+                        () -> startActivity(new Intent(this, CalibrationActivity.class)),
+                        () -> {
+                            AgentController.stop();
+                            stopService(new Intent(this, ScreenCaptureService.class));
+                        });
+            }
+        }
+    }
+
+    @Override
+    public void onStatus(String message) {
+        appendStatus(message);
+    }
+
+    private void appendStatus(String msg) {
+        runOnUiThread(() -> {
+            String cur = statusText.getText().toString();
+            String next = msg + (cur.isEmpty() ? "" : "\n" + cur);
+            String[] lines = next.split("\n", -1);
+            StringBuilder sb = new StringBuilder();
+            int limit = Math.min(lines.length, 25);
+            for (int i = 0; i < limit; i++) {
+                if (i > 0) sb.append('\n');
+                sb.append(lines[i]);
+            }
+            statusText.setText(sb.toString());
+        });
+    }
+}

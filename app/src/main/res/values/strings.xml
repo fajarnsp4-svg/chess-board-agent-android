@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Chess Board Agent</string>
+    <string name="accessibility_label">Chess Board Agent (gesture)</string>
+    <string name="accessibility_desc">Menjalankan tap/drag bidak catur di layar atas permintaan agen. Tidak membaca data pribadi.</string>
+    <string name="channel_name">Chess Agent</string>
+    <string name="notif_title">Chess Board Agent aktif</string>
+</resources>
