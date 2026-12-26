@@ -14,9 +14,13 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.Display;
 import android.view.WindowManager;
 
@@ -35,6 +39,7 @@ public final class ScreenCaptureService extends Service {
     public static volatile Bitmap lastFrame = null;
 
     private MediaProjection projection;
+    private MediaProjection.Callback projectionCallback;
     private VirtualDisplay virtualDisplay;
     private ImageReader reader;
     private android.os.HandlerThread frameThread;
@@ -46,66 +51,90 @@ public final class ScreenCaptureService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(1001, notification());
-        if (!BoardDetector.init()) {
-            AgentController.status("OpenCV gagal dimuat");
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
-        Intent data = intent.getParcelableExtra(EXTRA_DATA);
-        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        projection = mpm.getMediaProjection(resultCode, data);
-        if (projection == null) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        DisplayMetrics dm = new DisplayMetrics();
-        Display display = ((WindowManager) getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
-        display.getRealMetrics(dm);
-        int w = dm.widthPixels, h = dm.heightPixels, dpi = dm.densityDpi;
-
-        frameThread = new android.os.HandlerThread("chess-agent-frames");
-        frameThread.start();
-
-        reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
-        reader.setOnImageAvailableListener(imgReader -> {
-            long now = System.currentTimeMillis();
-            if (now - lastTs < INTERVAL_MS) return;
-            Image image = imgReader.acquireLatestImage();
-            if (image == null) return;
-            lastTs = now;
-            try {
-                Image.Plane plane = image.getPlanes()[0];
-                java.nio.ByteBuffer buf = plane.getBuffer();
-                int stride = plane.getRowStride();
-                byte[] src = new byte[buf.remaining()];
-                buf.get(src);
-                int rowBytes = w * 4;
-                byte[] packed = new byte[rowBytes * h];
-                for (int y = 0; y < h; y++) {
-                    System.arraycopy(src, y * stride, packed, y * rowBytes, rowBytes);
-                }
-                Mat rgba = new Mat(h, w, CvType.CV_8UC4);
-                rgba.put(0, 0, packed);
-                try {
-                    AgentController.onFrame(rgba, w, h);
-                    if (lastFrame == null || now - lastFrameTs() > 1000) {
-                        updatePreview(rgba, w, h);
-                    }
-                } finally {
-                    rgba.release();
-                }
-            } catch (Throwable t) {
-                AgentController.status("Frame error: " + t.getMessage());
-            } finally {
-                image.close();
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                // Android 14+ (targetSdk 34): tipe FGS harus eksplisit sebelum getMediaProjection()
+                startForeground(1001, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(1001, notification());
             }
-        }, new android.os.Handler(frameThread.getLooper()));
+            if (!BoardDetector.init()) {
+                AgentController.status("OpenCV gagal dimuat");
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+            Intent data = intent.getParcelableExtra(EXTRA_DATA);
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            projection = mpm.getMediaProjection(resultCode, data);
+            if (projection == null) {
+                AgentController.status("MediaProjection gagal dibuat");
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            // WAJIB di Android 14+ (API 34): createVirtualDisplay() melempar
+            // IllegalStateException bila Callback belum terdaftar.
+            projectionCallback = new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    AgentController.status("Tangkap layar dihentikan sistem");
+                    stopSelf();
+                }
+            };
+            projection.registerCallback(projectionCallback, new Handler(Looper.getMainLooper()));
 
-        virtualDisplay = projection.createVirtualDisplay("ChessAgentCapture", w, h, dpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
-        AgentController.status("Tangkap layar aktif (" + w + "x" + h + ")");
+            DisplayMetrics dm = new DisplayMetrics();
+            Display display = ((WindowManager) getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
+            display.getRealMetrics(dm);
+            int w = dm.widthPixels, h = dm.heightPixels, dpi = dm.densityDpi;
+
+            frameThread = new android.os.HandlerThread("chess-agent-frames");
+            frameThread.start();
+
+            reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
+            reader.setOnImageAvailableListener(imgReader -> {
+                long now = System.currentTimeMillis();
+                if (now - lastTs < INTERVAL_MS) return;
+                Image image = imgReader.acquireLatestImage();
+                if (image == null) return;
+                lastTs = now;
+                try {
+                    Image.Plane plane = image.getPlanes()[0];
+                    java.nio.ByteBuffer buf = plane.getBuffer();
+                    int stride = plane.getRowStride();
+                    byte[] src = new byte[buf.remaining()];
+                    buf.get(src);
+                    int rowBytes = w * 4;
+                    byte[] packed = new byte[rowBytes * h];
+                    for (int y = 0; y < h; y++) {
+                        System.arraycopy(src, y * stride, packed, y * rowBytes, rowBytes);
+                    }
+                    Mat rgba = new Mat(h, w, CvType.CV_8UC4);
+                    rgba.put(0, 0, packed);
+                    try {
+                        AgentController.onFrame(rgba, w, h);
+                        if (lastFrame == null || now - lastFrameTs() > 1000) {
+                            updatePreview(rgba, w, h);
+                        }
+                    } finally {
+                        rgba.release();
+                    }
+                } catch (Throwable t) {
+                    AgentController.status("Frame error: " + t.getMessage());
+                } finally {
+                    image.close();
+                }
+            }, new Handler(frameThread.getLooper()));
+
+            virtualDisplay = projection.createVirtualDisplay("ChessAgentCapture", w, h, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
+            AgentController.status("Tangkap layar aktif (" + w + "x" + h + ")");
+        } catch (Throwable t) {
+            Log.e("ChessAgent", "Gagal memulai tangkap layar", t);
+            AgentController.status("Tangkap layar gagal: " + t.getClass().getSimpleName()
+                    + ": " + t.getMessage());
+            stopSelf();
+        }
         return START_NOT_STICKY;
     }
 
@@ -157,11 +186,18 @@ public final class ScreenCaptureService extends Service {
 
     @Override
     public void onDestroy() {
-        if (virtualDisplay != null) virtualDisplay.release();
-        if (reader != null) reader.close();
-        if (projection != null) projection.stop();
-        if (frameThread != null) frameThread.quitSafely();
-        virtualDisplay = null; reader = null; projection = null; frameThread = null;
+        try {
+            if (virtualDisplay != null) virtualDisplay.release();
+            if (reader != null) reader.close();
+            if (projection != null) {
+                if (projectionCallback != null) projection.unregisterCallback(projectionCallback);
+                projection.stop();
+            }
+            if (frameThread != null) frameThread.quitSafely();
+        } catch (Throwable t) {
+            Log.w("ChessAgent", "Error saat menghentikan tangkap layar", t);
+        }
+        virtualDisplay = null; reader = null; projection = null; projectionCallback = null; frameThread = null;
         super.onDestroy();
     }
 

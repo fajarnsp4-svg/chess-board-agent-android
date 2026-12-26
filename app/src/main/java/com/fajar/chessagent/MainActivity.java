@@ -109,7 +109,13 @@ public final class MainActivity extends Activity implements AgentController.Stat
             Toast.makeText(this, "Izin overlay belum aktif (matikan centang atau beri izin)", Toast.LENGTH_LONG).show();
             return;
         }
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+        // Android 14+: paksa tangkap seluruh layar (bukan satu app saja) agar papan
+        // & aplikasi lawan tetap terlihat saat agen berpindah aplikasi.
+        android.content.Intent captureIntent = Build.VERSION.SDK_INT >= 34
+                ? mpm.createScreenCaptureIntent(
+                        android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                : mpm.createScreenCaptureIntent();
+        startActivityForResult(captureIntent, REQ_CAPTURE);
     }
 
     @Override
