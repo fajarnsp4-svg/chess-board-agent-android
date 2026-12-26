@@ -40,10 +40,28 @@ def main():
     args = ap.parse_args()
     base = args.bridge.rstrip("/")
 
-    c = Cdp(args.adb, args.cdp_port, args.launch)
+    c = None
     last_opponent = None
     configured_side = None
     print("[engine-loop] siap; menunggu opponent_move dari", base, flush=True)
+
+    def cdp():
+        nonlocal c
+        if c is None:
+            c = Cdp(args.adb, args.cdp_port, args.launch)
+        return c
+
+    def drop_cdp(e):
+        nonlocal c, configured_side
+        print("[engine-loop] CDP error, sambung ulang:", e, flush=True)
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
+            c = None
+        configured_side = None
+
     try:
         while True:
             try:
@@ -60,7 +78,7 @@ def main():
                 try:
                     # Jangan reset papan bila WebView sudah disetel ke sisi yang tepat
                     # (mis. saat script loop di-restart di tengah game).
-                    cur0 = cmd_state(c)
+                    cur0 = cmd_state(cdp())
                     if cur0["playerSide"] == webview_side:
                         configured_side = side
                         print("[engine-loop] WebView sudah sesuai playerSide=%s (FEN %s)"
@@ -71,7 +89,7 @@ def main():
                                   % cur0["lastRecordedUci"], flush=True)
                         continue
                     before = cur0
-                    res = json.loads(cmd_setup(c, webview_side))
+                    res = json.loads(cmd_setup(cdp(), webview_side))
                     configured_side = side
                     last_opponent = None  # reset agar langkah lama tidak diproses
                     print("[engine-loop] setup sisi agen=%s -> WebView playerSide=%s (%s)"
@@ -80,7 +98,7 @@ def main():
                     # kirim langkah pembuka itu ke agen iQOO.
                     deadline = time.time() + 12
                     while time.time() < deadline:
-                        cur = cmd_state(c)
+                        cur = cmd_state(cdp())
                         if (cur["lastRecordedMover"] == cur["cpuSide"]
                                 and cur["lastRecordedUci"]
                                 and cur["moveCount"] > before.get("moveCount", 0)):
@@ -89,15 +107,15 @@ def main():
                             break
                         time.sleep(0.25)
                 except Exception as e:
-                    print("[engine-loop] setup gagal:", e, flush=True)
-                    time.sleep(1)
+                    drop_cdp(e)
+                    time.sleep(2)
                     continue
 
             uci = st.get("last_opponent")
             if uci and uci != last_opponent and configured_side:
                 last_opponent = uci
                 try:
-                    out = cmd_feed(c, uci, args.timeout)
+                    out = cmd_feed(cdp(), uci, args.timeout)
                     bm = out.get("bestmove")
                     if bm:
                         post_play(base, bm, out.get("fen"))
@@ -106,16 +124,18 @@ def main():
                         print("[engine-loop] %s -> game over" % uci, flush=True)
                 except Exception as e:
                     print("[engine-loop] feed gagal (%s): %s" % (uci, e), flush=True)
+                    drop_cdp(e)
                     # Jangan ulang langkah yang sama terus-menerus; tunggu state berubah
                     try:
-                        print("[engine-loop] state WebView:", cmd_state(c), flush=True)
+                        print("[engine-loop] state WebView:", cmd_state(cdp()), flush=True)
                     except Exception:
                         pass
             time.sleep(0.35)
     except KeyboardInterrupt:
         pass
     finally:
-        c.close()
+        if c is not None:
+            c.close()
 
 
 if __name__ == "__main__":
