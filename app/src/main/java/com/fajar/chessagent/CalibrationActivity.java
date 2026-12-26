@@ -59,7 +59,7 @@ public final class CalibrationActivity extends Activity {
         root.addView(fenLabel);
 
         final EditText fenEdit = new EditText(this);
-        fenEdit.setText(Settings.initialFen(this));
+        fenEdit.setText(AgentSettings.initialFen(this));
         fenEdit.setTextColor(Color.WHITE);
         fenEdit.setSingleLine(true);
         root.addView(fenEdit);
@@ -76,10 +76,10 @@ public final class CalibrationActivity extends Activity {
                 Toast.makeText(this, "Tap ke-4 sudut dulu", Toast.LENGTH_SHORT).show();
                 return;
             }
-            Settings.setScreenCorners(this, taps, bmp.getWidth(), bmp.getHeight());
+            AgentSettings.setScreenCorners(this, taps, bmp.getWidth(), bmp.getHeight());
             String fen = fenEdit.getText().toString().trim();
             if (fen.isEmpty()) fen = ChessRules.start().toFen();
-            Settings.setInitialFen(this, fen);
+            AgentSettings.setInitialFen(this, fen);
             Mat m = bitmapToRgba(bmp);
             try {
                 boolean ok = AgentController.calibrate(this, m, bmp.getWidth(), bmp.getHeight(), fen);

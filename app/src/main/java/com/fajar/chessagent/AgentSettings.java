@@ -4,7 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /** Konfigurasi kalibrasi yang dipersistensi di perangkat (tanpa root). */
-public final class Settings {
+public final class AgentSettings {
     private static final String PREF = "chess_agent_prefs";
     private static final String STB_URL = "stb_url";
     private static final String WHITE_BOTTOM = "white_bottom"; // true = putih di bawah, false = diputar 180°
@@ -13,7 +13,7 @@ public final class Settings {
     private static final String CAP_H = "cap_h";
     private static final String INITIAL_FEN = "initial_fen";
 
-    private Settings() {}
+    private AgentSettings() {}
 
     private static SharedPreferences p(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREF, Context.MODE_PRIVATE);

@@ -69,8 +69,8 @@ public final class AgentController {
 
     public static synchronized void start(Context ctx, String url, boolean whiteBottom) {
         if (instance != null) instance.stop();
-        Settings.setStbUrl(ctx, url);
-        Settings.setWhiteBottom(ctx, whiteBottom);
+        AgentSettings.setStbUrl(ctx, url);
+        AgentSettings.setWhiteBottom(ctx, whiteBottom);
         instance = new AgentController(ctx, url, whiteBottom);
         instance.running = true;
         status("Agen starting → " + url);
@@ -103,10 +103,10 @@ public final class AgentController {
     public static synchronized boolean calibrate(Context ctx, Mat frame, int w, int h, String fen) {
         AgentController c = instance;
         if (c == null) return false;
-        float[] screen = Settings.screenCorners(ctx);
+        float[] screen = AgentSettings.screenCorners(ctx);
         if (screen == null || screen.length != 8) return false;
-        float[] logical = Settings.logicalCorners(screen, c.whiteBottom);
-        int cw = Settings.captureWidth(ctx), ch = Settings.captureHeight(ctx);
+        float[] logical = AgentSettings.logicalCorners(screen, c.whiteBottom);
+        int cw = AgentSettings.captureWidth(ctx), ch = AgentSettings.captureHeight(ctx);
         if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
             for (int i = 0; i < 8; i += 2) {
                 logical[i] = logical[i] * w / cw;
@@ -239,8 +239,8 @@ public final class AgentController {
                 send("error", "message", "illegal move: " + uci);
                 return;
             }
-            from = Settings.squareCenterInDisplay(app, move.from, whiteBottom);
-            to = Settings.squareCenterInDisplay(app, move.to, whiteBottom);
+            from = AgentSettings.squareCenterInDisplay(app, move.from, whiteBottom);
+            to = AgentSettings.squareCenterInDisplay(app, move.to, whiteBottom);
             state.apply(move);
             awaitingBoard = true;
         }
@@ -268,11 +268,11 @@ public final class AgentController {
 
     private void processFrame(Mat rgba, int w, int h) {
         BoardDetector.Prototypes p = protos;
-        float[] screen = Settings.screenCorners(app);
+        float[] screen = AgentSettings.screenCorners(app);
         if (p == null || screen == null || screen.length != 8) return;
 
-        float[] logical = Settings.logicalCorners(screen, whiteBottom);
-        int cw = Settings.captureWidth(app), ch = Settings.captureHeight(app);
+        float[] logical = AgentSettings.logicalCorners(screen, whiteBottom);
+        int cw = AgentSettings.captureWidth(app), ch = AgentSettings.captureHeight(app);
         if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
             for (int i = 0; i < 8; i += 2) {
                 logical[i] = logical[i] * w / cw;

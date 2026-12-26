@@ -111,6 +111,6 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`):
 | `.../AgentController.java` | state machine deteksi + WebSocket + eksekusi |
 | `.../AgentAccessibilityService.java` | `dispatchGesture` tap/drag |
 | `.../CalibrationActivity.java` | tap 4 sudut + latih template dari FEN |
-| `.../Settings.java`, `OverlayController.java` | preferensi & tombol mengambang |
+| `.../AgentSettings.java`, `OverlayController.java` | preferensi & tombol mengambang |
 | `stb/bridge.py` | agent bridge WebSocket + UCI + ADB (stdlib Python) |
 | `app/src/test/.../ChessRulesTest.java` | tes perft & UCI |

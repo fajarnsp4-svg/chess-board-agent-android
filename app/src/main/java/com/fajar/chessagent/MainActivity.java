@@ -39,8 +39,8 @@ public final class MainActivity extends Activity implements AgentController.Stat
         overlayCheck = findViewById(R.id.overlayCheck);
         statusText = findViewById(R.id.statusText);
 
-        stbUrlEdit.setText(Settings.stbUrl(this, "ws://192.168.50.106:8765/ws"));
-        sideSpinner.setSelection(Settings.whiteBottom(this) ? 0 : 1);
+        stbUrlEdit.setText(AgentSettings.stbUrl(this, "ws://192.168.50.106:8765/ws"));
+        sideSpinner.setSelection(AgentSettings.whiteBottom(this) ? 0 : 1);
 
         findViewById(R.id.btnPerm).setOnClickListener(v -> requestPermissions());
         findViewById(R.id.btnCapture).setOnClickListener(v -> requestCapture());
