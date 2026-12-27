@@ -351,8 +351,13 @@ public final class BoardDetector {
         Mat gray = new Mat();
         Imgproc.cvtColor(small, gray, Imgproc.COLOR_RGBA2GRAY);
         try {
-            // 0) Papan digital bertema coklat/tan: warna petak hangat, bidak menutupi
-            //    pola checkerboard sehingga findChessboardCorners(7,7) gagal.
+            // 0) Deteksi periodisitas 8x8 checkerboard (netral warna: biru/tan/hijau).
+            //    Ini mengunci papan asli, bukan elemen UI berwarna hangat di bawahnya.
+            float[] chk = findCheckerboardQuad(small, gray, bw, bh, baseScale);
+            if (chk != null && validQuad(chk, W, H)) return chk;
+
+            // 1) Papan digital bertema coklat/tan: warna petak hangat, bidak menutupi
+            //    pola checkerboard sehingga deteksi checker gagal.
             float[] warm = findWarmBoardQuad(small, gray, bw, bh, baseScale);
             if (warm != null && validQuad(warm, W, H)) return warm;
 
@@ -474,6 +479,126 @@ public final class BoardDetector {
             gray.release();
             small.release();
         }
+    }
+
+    /**
+     * Deteksi papan 8x8 murni dari pola checkerboard (netral terhadap tema warna).
+     * Untuk tiap ukuran petak s, rata-rata tiap blok s x s dikorelasi dengan kernel
+     * checker +1/-1 (8x8) memakai matchTemplate, lalu disempurnakan dengan kontras
+     * checker presisi-piksel (integral image) + energi 9 garis grid.
+     */
+    private static float[] findCheckerboardQuad(Mat small, Mat gray, int bw, int bh, float baseScale) {
+        Mat kernel = new Mat(8, 8, CvType.CV_32F);
+        float[] k = new float[64];
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                k[r * 8 + c] = ((r + c) % 2 == 0) ? 1f / 64f : -1f / 64f;
+            }
+        }
+        kernel.put(0, 0, k);
+        Mat integral = new Mat(), mean = new Mat(), blocks = new Mat(), corr = new Mat();
+        float bestS = 0, bestX = 0, bestY = 0, bestCoarse = 0;
+        try {
+            Core.integral(gray, integral, CvType.CV_64F);
+            int sMin = Math.max(14, bw / 14);
+            int sMax = Math.min(bw / 4, bh / 4);
+            for (int s = sMin; s <= sMax; s++) {
+                Imgproc.boxFilter(gray, mean, -1, new Size(s, s), new Point(-1, -1),
+                        false, Core.BORDER_CONSTANT);
+                int cols = (bw - s) / s, rows = (bh - s) / s;
+                if (cols < 8 || rows < 8) continue;
+                blocks.create(rows, cols, CvType.CV_32F);
+                for (int j = 0; j < rows; j++) {
+                    for (int i = 0; i < cols; i++) {
+                        blocks.put(j, i, mean.get(s / 2 + i * s, s / 2 + j * s));
+                    }
+                }
+                Core.matchTemplate(blocks, kernel, corr, Core.TM_CCORR);
+                double mn = 0, mx = 0;
+                org.opencv.core.Point mnLoc = new org.opencv.core.Point(), mxLoc = new org.opencv.core.Point();
+                Core.minMaxLoc(corr, mn, mx, mnLoc, mxLoc);
+                boolean pos = Math.abs(mx) >= Math.abs(mn);
+                double val = pos ? mx : mn;
+                double score = Math.abs(val) * (0.85 + 0.15 * (double) s / sMax);
+                if (score > bestCoarse) {
+                    bestCoarse = (float) score;
+                    bestS = s;
+                    bestX = (float) ((pos ? mxLoc.x : mnLoc.x) * s);
+                    bestY = (float) ((pos ? mxLoc.y : mnLoc.y) * s);
+                }
+            }
+        } finally {
+            kernel.release(); mean.release(); blocks.release(); corr.release();
+        }
+        if (bestS <= 0 || bestCoarse < 8f) return null;
+
+        Mat sx = new Mat(), sy = new Mat();
+        double[] gx = new double[bw], gy = new double[bh];
+        try {
+            Imgproc.Sobel(gray, sx, CvType.CV_32F, 1, 0, 3);
+            Imgproc.Sobel(gray, sy, CvType.CV_32F, 0, 1, 3);
+            for (int y = 0; y < bh; y++) {
+                for (int x = 0; x < bw; x++) {
+                    gx[x] += Math.abs(sx.get(y, x)[0]);
+                    gy[y] += Math.abs(sy.get(y, x)[0]);
+                }
+            }
+        } finally {
+            sx.release(); sy.release();
+        }
+        for (int x = 0; x < bw; x++) gx[x] /= Math.max(1, bh);
+        for (int y = 0; y < bh; y++) gy[y] /= Math.max(1, bw);
+
+        // Kontras checker presisi + energi garis grid, dengan s/x0/y0 sub-piksel.
+        double best = -1e9;
+        double outS = bestS, outX = bestX, outY = bestY;
+        for (double s = bestS - 2; s <= bestS + 2.001; s += 0.25) {
+            int si = (int) Math.round(s);
+            if (si < 8) continue;
+            for (int x0 = (int) bestX - 5; x0 <= bestX + 5; x0++) {
+                if (x0 < 0 || x0 + 8 * s > bw + s * 0.2) continue;
+                double ex = 0;
+                for (int i = 0; i <= 8; i++) {
+                    int ix = (int) Math.round(x0 + i * s);
+                    ex += gx[Math.min(bw - 1, ix)];
+                }
+                for (int y0 = (int) bestY - 5; y0 <= bestY + 5; y0++) {
+                    if (y0 < 0 || y0 + 8 * s > bh + s * 0.2) continue;
+                    double chk = 0;
+                    for (int r = 0; r < 8; r++) {
+                        for (int c = 0; c < 8; c++) {
+                            int ix = Math.min(bw - si, Math.max(0, (int) Math.round(x0 + c * s)));
+                            int iy = Math.min(bh - si, Math.max(0, (int) Math.round(y0 + r * s)));
+                            double m = (integral.get(iy + si, ix + si)[0]
+                                    - integral.get(iy, ix + si)[0]
+                                    - integral.get(iy + si, ix)[0]
+                                    + integral.get(iy, ix)[0]) / (si * si);
+                            chk += ((r + c) % 2 == 0) ? m : -m;
+                        }
+                    }
+                    chk /= 64.0;
+                    if (Math.abs(chk) < 10) continue;
+                    double ey = 0;
+                    for (int i = 0; i <= 8; i++) {
+                        int iy = (int) Math.round(y0 + i * s);
+                        ey += gy[Math.min(bh - 1, iy)];
+                    }
+                    double score = Math.abs(chk) + 0.06 * ((ex + ey) / 9.0);
+                    if (score > best) {
+                        best = score; outS = s; outX = x0; outY = y0;
+                    }
+                }
+            }
+        }
+        integral.release();
+        if (best < 0) return null;
+        float inv = 1f / baseScale;
+        return new float[]{
+                (float) outX * inv, (float) outY * inv,
+                (float) (outX + 8 * outS) * inv, (float) outY * inv,
+                (float) (outX + 8 * outS) * inv, (float) (outY + 8 * outS) * inv,
+                (float) outX * inv, (float) (outY + 8 * outS) * inv
+        };
     }
 
     /**

@@ -111,28 +111,34 @@ public final class AgentAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Drag yang meniru jari manusia: tekan-tahan di bidak → geser ke tujuan → tahan sebentar
-     * lalu lepas. Banyak app catur menolak StrokeDescription satu segar yang langsung bergerak
-     * (bidak sempat ikut lalu balik saat lepas).
+     * Drag lambat satu stroke utuh: touch-down tepat di tengah bidak, geser lurus
+     * ke tengah petak tujuan, lalu lepas. Continuation stroke terpisah rawan gagal
+     * (Android mewajibkan willContinue + dispatch terpisah), jadi satu Path kontinu
+     * dengan durasi ~650ms yang paling mirip jari manusia.
      */
     public static boolean performDrag(float x1, float y1, float x2, float y2) {
         AgentAccessibilityService s = instance;
         if (s == null) return false;
-        Path hold = new Path();
-        hold.moveTo(x1, y1);
-        hold.lineTo(x1 + 0.5f, y1 + 0.5f);
-        GestureDescription.StrokeDescription first =
-                new GestureDescription.StrokeDescription(hold, 0, 180);
-        Path move = new Path();
-        move.moveTo(x1, y1);
-        move.lineTo(x2, y2);
-        GestureDescription.StrokeDescription second = first.continueStroke(move, 0, 360, false);
-        Path end = new Path();
-        end.moveTo(x2, y2);
-        end.lineTo(x2 + 0.5f, y2 + 0.5f);
-        GestureDescription.StrokeDescription last = second.continueStroke(end, 0, 120, true);
-        GestureDescription gesture = new GestureDescription.Builder().addStroke(first).build();
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        // Sedikit gerakan mikro di awal agar app mendaftarkan drag (bukan tap),
+        // lalu lurus ke tujuan.
+        path.lineTo(x1 + (x2 - x1) * 0.03f, y1 + (y2 - y1) * 0.03f);
+        path.lineTo(x2, y2);
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0, 650);
+        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
         return s.dispatchGesture(gesture, null, null);
+    }
+
+    /** Fallback: ketuk bidak lalu ketuk petak tujuan (tap-to-move). */
+    public static boolean performTapMove(float x1, float y1, float x2, float y2) {
+        AgentAccessibilityService s = instance;
+        if (s == null) return false;
+        boolean ok = performTap(x1, y1);
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                () -> performTap(x2, y2), 260);
+        return ok;
     }
 
     public static boolean performTap(float x, float y) {

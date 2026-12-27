@@ -50,7 +50,8 @@ public final class AgentController {
     private volatile String stableCandidate = null;
     private volatile int stableCount = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
-    private volatile String retryPlayUci = null; // langkah yang perlu dicoba ulang dgn orientasi dibalik
+    private volatile ChessRules.Move pendingPlayMove = null; // langkah yang menunggu verifikasi visual
+    private volatile int playRetryStage = 0; // 0=drag, 1=tap-tap, 2=orientasi dibalik
     private volatile boolean autoCalRequest = false;
     private volatile boolean autoCalBusy = false;
     private final Object lock = new Object();
@@ -314,6 +315,12 @@ public final class AgentController {
             toast(ctx.getApplicationContext(), "Auto-kalibrasi: papan tidak terdeteksi");
             return false;
         }
+        StringBuilder qs = new StringBuilder();
+        for (int i = 0; i < 8; i += 2) {
+            if (qs.length() > 0) qs.append(' ');
+            qs.append('(').append((int) quad[i]).append(',').append((int) quad[i + 1]).append(')');
+        }
+        status("Papan terdeteksi: " + qs + " @ " + w + "x" + h);
         try {
             float[] logicalW = AgentSettings.logicalCorners(quad, true);
             float[] logicalB = AgentSettings.logicalCorners(quad, false);
@@ -476,21 +483,15 @@ public final class AgentController {
 
     private void executePlay(String uci) {
         ChessRules.Move move;
-        float[] from, to;
-        synchronized (lock) {
-            move = state.parseUci(uci);
-            if (move == null) {
-                status("Ditolak: " + uci + " bukan langkah legal");
-                send("error", "message", "illegal move: " + uci);
-                return;
-            }
-            from = AgentSettings.squareCenterInDisplay(app, move.from, whiteBottom);
-            to = AgentSettings.squareCenterInDisplay(app, move.to, whiteBottom);
-            state.apply(move);
-            awaitingBoard = true;
+        synchronized (lock) { move = state.parseUci(uci); }
+        if (move == null) {
+            status("Ditolak: " + uci + " bukan langkah legal");
+            send("error", "message", "illegal move: " + uci);
+            return;
         }
-        if (from == null || to == null) {
+        if (AgentSettings.screenCorners(app) == null) {
             status("Kalibrasi belum ada; tidak bisa eksekusi " + uci);
+            send("error", "message", "not calibrated");
             return;
         }
         if (!AgentAccessibilityService.isEnabled()) {
@@ -498,24 +499,26 @@ public final class AgentController {
             send("error", "message", "accessibility disabled");
             return;
         }
-        retryPlayUci = uci;
+        pendingPlayMove = move;
+        playRetryStage = 0;
+        awaitingBoard = true;
         stableCount = 0;
-        performPlayGesture(uci, c.whiteBottom);
+        performPlayGesture(move, this.whiteBottom, false);
     }
 
-    private void performPlayGesture(String uci, boolean whiteBottom) {
-        ChessRules.Move move;
-        synchronized (lock) { move = state.parseUci(uci); }
-        if (move == null) return;
+    /** Kirim gestur untuk langkah yang masih menunggu verifikasi visual. */
+    private void performPlayGesture(ChessRules.Move move, boolean whiteBottom, boolean tapMode) {
         float[] from = AgentSettings.squareCenterInDisplay(app, move.from, whiteBottom);
         float[] to = AgentSettings.squareCenterInDisplay(app, move.to, whiteBottom);
         if (from == null || to == null) return;
-        boolean ok = AgentAccessibilityService.performDrag(from[0], from[1], to[0], to[1]);
-        status("Eksekusi " + uci.toUpperCase() + " " + (int) from[0] + "," + (int) from[1]
+        boolean ok = tapMode
+                ? AgentAccessibilityService.performTapMove(from[0], from[1], to[0], to[1])
+                : AgentAccessibilityService.performDrag(from[0], from[1], to[0], to[1]);
+        status("Eksekusi " + move.uci().toUpperCase() + " " + (int) from[0] + "," + (int) from[1]
                 + " → " + (int) to[0] + "," + (int) to[1]
                 + (whiteBottom ? " [Putih bawah]" : " [Hitam bawah]")
+                + (tapMode ? " [tap-tap]" : " [drag]")
                 + (ok ? " (gestur OK)" : " (gestur GAGAL)"));
-        send("played", "uci", uci, "fen", currentFen(), "ok", String.valueOf(ok));
     }
 
     private static boolean sameBoard(char[] a, char[] b) {
@@ -588,37 +591,61 @@ public final class AgentController {
             for (float v : motionArr) motion = Math.max(motion, v);
 
             if (awaitingBoard) {
-                // Setelah eksekusi gestur kita, tunggu animasi berhenti lalu jadikan
-                // papan saat ini sebagai baseline baru.
+                // Tunggu animasi berhenti, lalu verifikasi visual bahwa petak asal DAN
+                // tujuan benar-benar berubah. Jangan pernah mengklaim "played" hanya karena
+                // dispatchGesture mengembalikan true.
                 if (motion < 0.045f) {
                     stableCount++;
-                    if (stableCount >= 2) {
+                    int need = playRetryStage == 1 ? 8 : 3; // tap-tap punya jeda 260ms
+                    if (stableCount >= need) {
+                        ChessRules.Move mv = pendingPlayMove;
                         float[] chg = BoardDetector.signatureDiff(base, sig);
-                        float chgMax = 0;
-                        for (float v : chg) chgMax = Math.max(chgMax, v);
-                        String retry = retryPlayUci;
-                        retryPlayUci = null;
-                        if (chgMax < 0.05f && retry != null) {
-                            // Bidak kembali ke posisi semula: orientasi kalibrasi kemungkinan terbalik.
-                            boolean flipped = !whiteBottom;
-                            whiteBottom = flipped;
-                            AgentSettings.setWhiteBottom(app, flipped);
-                            status("Langkah " + retry + " tidak menempel; coba orientasi "
-                                    + (flipped ? "Putih bawah" : "Hitam bawah"));
-                            performPlayGesture(retry, flipped);
+                        boolean placed = mv != null
+                                && chg[mv.from] > 0.045f && chg[mv.to] > 0.045f;
+                        if (placed) {
+                            synchronized (lock) { state.apply(mv); }
+                            awaitingBoard = false;
+                            pendingPlayMove = null;
+                            playRetryStage = 0;
+                            lastSig = sig;
+                            stableCandidate = null;
+                            stableCount = 0;
+                            send("played", "uci", mv.uci(), "fen", currentFen(), "ok", "true");
+                            status("Papan sesuai: " + mv.uci().toUpperCase()
+                                    + " (gestur terverifikasi)");
+                            return;
+                        }
+                        if (mv != null && playRetryStage == 0) {
+                            playRetryStage = 1;
+                            status("Drag " + mv.uci().toUpperCase() + " tak menempel; coba tap-tap");
+                            performPlayGesture(mv, whiteBottom, true);
                             stableCount = 0;
                             return;
                         }
+                        if (mv != null && playRetryStage == 1) {
+                            playRetryStage = 2;
+                            boolean flipped = !whiteBottom;
+                            whiteBottom = flipped;
+                            AgentSettings.setWhiteBottom(app, flipped);
+                            status("Tap-tap tak menempel; coba orientasi "
+                                    + (flipped ? "Putih bawah" : "Hitam bawah"));
+                            performPlayGesture(mv, flipped, false);
+                            stableCount = 0;
+                            return;
+                        }
+                        if (playRetryStage == 2) {
+                            whiteBottom = !whiteBottom;
+                            AgentSettings.setWhiteBottom(app, whiteBottom);
+                        }
                         awaitingBoard = false;
+                        pendingPlayMove = null;
+                        playRetryStage = 0;
                         lastSig = sig;
                         stableCandidate = null;
                         stableCount = 0;
-                        if (chgMax < 0.05f && retry != null) {
-                            status("Gestur tidak mengubah papan; minta resync FEN dari STB");
-                            send("desync", "observed", retry);
-                        } else {
-                            status("Papan stabil setelah eksekusi");
-                        }
+                        status("Gestur gagal mengubah papan; minta resync FEN dari STB");
+                        send("desync", "observed", mv != null ? mv.uci() : "");
+                        return;
                     }
                 } else stableCount = 0;
                 return;
