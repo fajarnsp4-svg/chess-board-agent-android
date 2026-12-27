@@ -54,7 +54,7 @@ public final class AgentAccessibilityService extends AccessibilityService {
                         r -> shotHandler.post(r), new TakeScreenshotCallback() {
                     @Override public void onSuccess(ScreenshotResult result) {
                         try {
-                            android.graphics.HardwareBuffer buf = result.getHardwareBuffer();
+                            android.hardware.HardwareBuffer buf = result.getHardwareBuffer();
                             Bitmap hw = Bitmap.wrapHardwareBuffer(buf, result.getColorSpace());
                             if (hw != null) {
                                 ScreenCaptureService.onScreenshotFrame(hw);
@@ -70,10 +70,11 @@ public final class AgentAccessibilityService extends AccessibilityService {
                     }
                 });
             } else {
-                @SuppressWarnings("deprecation")
-                Bitmap bmp = takeScreenshot();
+                // API 26-33: metode lama takeScreenshot() (tidak ada di stub compileSdk 34)
+                java.lang.reflect.Method m = AccessibilityService.class.getMethod("takeScreenshot");
+                Bitmap bmp = (Bitmap) m.invoke(this);
                 if (bmp != null) ScreenCaptureService.onScreenshotFrame(bmp);
-                else logShotError("null (API<30)");
+                else logShotError("null (API<34)");
             }
         } catch (Throwable t) {
             logShotError(t.getMessage());
