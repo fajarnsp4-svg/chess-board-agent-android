@@ -600,14 +600,17 @@ public final class AgentController {
                 // Tunggu animasi berhenti, lalu verifikasi visual bahwa petak asal DAN
                 // tujuan benar-benar berubah. Jangan pernah mengklaim "played" hanya karena
                 // dispatchGesture mengembalikan true.
-                if (motion < 0.045f) {
+                if (motion < 0.02f) {
                     stableCount++;
-                    int need = playRetryStage == 1 ? 8 : 3; // tap-tap punya jeda 260ms
+                    int need = playRetryStage == 1 ? 8 : 4; // tap-tap punya jeda 260ms
                     if (stableCount >= need) {
                         ChessRules.Move mv = pendingPlayMove;
                         float[] chg = BoardDetector.signatureDiff(base, sig);
-                        boolean placed = mv != null
-                                && chg[mv.from] > 0.075f && chg[mv.to] > 0.075f;
+                        float chgMax = 0;
+                        for (float v : chg) chgMax = Math.max(chgMax, v);
+                        // Ambang ketat: overlay/toast hanya mengubah ~0.08, bidak asli >0.15.
+                        boolean placed = mv != null && chgMax >= 0.15f
+                                && chg[mv.from] > 0.12f && chg[mv.to] > 0.12f;
                         if (placed) {
                             synchronized (lock) { state.apply(mv); }
                             awaitingBoard = false;
@@ -621,27 +624,14 @@ public final class AgentController {
                                     + " (gestur terverifikasi)");
                             return;
                         }
+                        // Orientasi sudah dipastikan dari warna bidak saat kalibrasi;
+                        // membalik orientasi saat retry justru memicu 'played' palsu.
                         if (mv != null && playRetryStage == 0) {
                             playRetryStage = 1;
                             status("Drag " + mv.uci().toUpperCase() + " tak menempel; coba tap-tap");
                             performPlayGesture(mv, whiteBottom, true);
                             stableCount = 0;
                             return;
-                        }
-                        if (mv != null && playRetryStage == 1) {
-                            playRetryStage = 2;
-                            boolean flipped = !whiteBottom;
-                            whiteBottom = flipped;
-                            AgentSettings.setWhiteBottom(app, flipped);
-                            status("Tap-tap tak menempel; coba orientasi "
-                                    + (flipped ? "Putih bawah" : "Hitam bawah"));
-                            performPlayGesture(mv, flipped, false);
-                            stableCount = 0;
-                            return;
-                        }
-                        if (playRetryStage == 2) {
-                            whiteBottom = !whiteBottom;
-                            AgentSettings.setWhiteBottom(app, whiteBottom);
                         }
                         awaitingBoard = false;
                         pendingPlayMove = null;
