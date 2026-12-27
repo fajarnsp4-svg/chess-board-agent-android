@@ -50,6 +50,7 @@ public final class AgentController {
     private volatile String stableCandidate = null;
     private volatile int stableCount = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
+    private volatile String retryPlayUci = null; // langkah yang perlu dicoba ulang dgn orientasi dibalik
     private volatile boolean autoCalRequest = false;
     private volatile boolean autoCalBusy = false;
     private final Object lock = new Object();
@@ -459,6 +460,12 @@ public final class AgentController {
                     autoCalRequest = true;
                     break;
                 }
+                case "snapshot": {
+                    android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+                    if (bmp != null) uploadDebugFrame(app, bmp);
+                    else status("Snapshot: belum ada frame");
+                    break;
+                }
                 default:
                     status("Perintah tak dikenal: " + type);
             }
@@ -491,11 +498,23 @@ public final class AgentController {
             send("error", "message", "accessibility disabled");
             return;
         }
-        // Promosi: app catur umumnya membuka dialog; default gestur drag ke petak tujuan
-        // (jika butuh pilihan menteri, sesuaikan lewat overlay/kalibrasi app target).
+        retryPlayUci = uci;
+        stableCount = 0;
+        performPlayGesture(uci, c.whiteBottom);
+    }
+
+    private void performPlayGesture(String uci, boolean whiteBottom) {
+        ChessRules.Move move;
+        synchronized (lock) { move = state.parseUci(uci); }
+        if (move == null) return;
+        float[] from = AgentSettings.squareCenterInDisplay(app, move.from, whiteBottom);
+        float[] to = AgentSettings.squareCenterInDisplay(app, move.to, whiteBottom);
+        if (from == null || to == null) return;
         boolean ok = AgentAccessibilityService.performDrag(from[0], from[1], to[0], to[1]);
         status("Eksekusi " + uci.toUpperCase() + " " + (int) from[0] + "," + (int) from[1]
-                + " → " + (int) to[0] + "," + (int) to[1] + (ok ? " (gestur OK)" : " (gestur GAGAL)"));
+                + " → " + (int) to[0] + "," + (int) to[1]
+                + (whiteBottom ? " [Putih bawah]" : " [Hitam bawah]")
+                + (ok ? " (gestur OK)" : " (gestur GAGAL)"));
         send("played", "uci", uci, "fen", currentFen(), "ok", String.valueOf(ok));
     }
 
@@ -574,11 +593,32 @@ public final class AgentController {
                 if (motion < 0.045f) {
                     stableCount++;
                     if (stableCount >= 2) {
+                        float[] chg = BoardDetector.signatureDiff(base, sig);
+                        float chgMax = 0;
+                        for (float v : chg) chgMax = Math.max(chgMax, v);
+                        String retry = retryPlayUci;
+                        retryPlayUci = null;
+                        if (chgMax < 0.05f && retry != null) {
+                            // Bidak kembali ke posisi semula: orientasi kalibrasi kemungkinan terbalik.
+                            boolean flipped = !whiteBottom;
+                            whiteBottom = flipped;
+                            AgentSettings.setWhiteBottom(app, flipped);
+                            status("Langkah " + retry + " tidak menempel; coba orientasi "
+                                    + (flipped ? "Putih bawah" : "Hitam bawah"));
+                            performPlayGesture(retry, flipped);
+                            stableCount = 0;
+                            return;
+                        }
                         awaitingBoard = false;
                         lastSig = sig;
                         stableCandidate = null;
                         stableCount = 0;
-                        status("Papan stabil setelah eksekusi");
+                        if (chgMax < 0.05f && retry != null) {
+                            status("Gestur tidak mengubah papan; minta resync FEN dari STB");
+                            send("desync", "observed", retry);
+                        } else {
+                            status("Papan stabil setelah eksekusi");
+                        }
                     }
                 } else stableCount = 0;
                 return;

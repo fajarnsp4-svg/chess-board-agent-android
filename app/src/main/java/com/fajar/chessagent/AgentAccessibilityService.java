@@ -110,15 +110,28 @@ public final class AgentAccessibilityService extends AccessibilityService {
         super.onDestroy();
     }
 
+    /**
+     * Drag yang meniru jari manusia: tekan-tahan di bidak → geser ke tujuan → tahan sebentar
+     * lalu lepas. Banyak app catur menolak StrokeDescription satu segar yang langsung bergerak
+     * (bidak sempat ikut lalu balik saat lepas).
+     */
     public static boolean performDrag(float x1, float y1, float x2, float y2) {
         AgentAccessibilityService s = instance;
         if (s == null) return false;
-        Path path = new Path();
-        path.moveTo(x1, y1);
-        path.lineTo(x2, y2);
-        GestureDescription.StrokeDescription stroke =
-                new GestureDescription.StrokeDescription(path, 0, 240);
-        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+        Path hold = new Path();
+        hold.moveTo(x1, y1);
+        hold.lineTo(x1 + 0.5f, y1 + 0.5f);
+        GestureDescription.StrokeDescription first =
+                new GestureDescription.StrokeDescription(hold, 0, 180);
+        Path move = new Path();
+        move.moveTo(x1, y1);
+        move.lineTo(x2, y2);
+        GestureDescription.StrokeDescription second = first.continueStroke(move, 0, 360, false);
+        Path end = new Path();
+        end.moveTo(x2, y2);
+        end.lineTo(x2 + 0.5f, y2 + 0.5f);
+        GestureDescription.StrokeDescription last = second.continueStroke(end, 0, 120, true);
+        GestureDescription gesture = new GestureDescription.Builder().addStroke(first).build();
         return s.dispatchGesture(gesture, null, null);
     }
 
