@@ -53,12 +53,14 @@ def frame_report():
                      ("Putih" if board_occ.orientation_from_obs(obs, fen) == "w" else "Hitam"))
     else:
         lines.append("[STB] FEN ambigu / tak ada bukti unik (minta FEN otoritatif)")
-    cur = board_occ.occupancy_str(board_occ.chess.Board(
-        json.loads(urllib.request.urlopen(BRIDGE + "/state", timeout=3).read().decode()).get("fen")
-        or board_occ.START_FEN))
-    bad = board_occ.diff(cur, obs)
-    lines.append("[STB] state bridge vs frame: %d/64%s" % (64 - len(bad),
-                 (" beda: " + ", ".join(bad[:8])) if bad else ""))
+    state_fen = json.loads(
+        urllib.request.urlopen(BRIDGE + "/state", timeout=3).read().decode()).get("fen") or ""
+    if state_fen:
+        bad = board_occ.diff(state_fen, obs)
+        lines.append("[STB] state bridge vs frame: %d/64%s" % (64 - len(bad),
+                     (" beda: " + ", ".join(bad[:8])) if bad else ""))
+    else:
+        lines.append("[STB] state bridge: fen=null (belum ada bukti fisik)")
     lines.append("[STB] quad otoritatif: %s" % bridge.QUAD_N_STR)
     return "\n".join(lines)
 
