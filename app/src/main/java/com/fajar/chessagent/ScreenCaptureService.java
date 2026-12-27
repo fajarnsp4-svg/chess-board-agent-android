@@ -166,8 +166,7 @@ public final class ScreenCaptureService extends Service {
         try {
             // Bitmap dari HardwareBuffer bisa punya layout/step tak biasa: selalu salin
             // ke ARGB_8888 CPU sebelum membaca piksel.
-            Bitmap argb = bmp.getConfig() == Bitmap.Config.ARGB_8888 && !bmp.isHardware()
-                    ? bmp : bmp.copy(Bitmap.Config.ARGB_8888, false);
+            Bitmap argb = bmp.copy(Bitmap.Config.ARGB_8888, false);
             if (argb == null || argb.getWidth() != w || argb.getHeight() != h) {
                 AgentController.status("Frame aksesibilitas error: salinan bitmap gagal");
                 return;
