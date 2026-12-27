@@ -363,9 +363,10 @@ public final class AgentController {
             toast(ctx.getApplicationContext(), "Auto-kalibrasi: papan tidak terdeteksi");
             return false;
         }
+        final ChessRules ref;
         final BoardDetector.Alignment al;
         try {
-            ChessRules ref = ChessRules.fromFen(fen);
+            ref = ChessRules.fromFen(fen);
             // Selaraskan quad ke bukti okupansi eksak 64/64; findBoardCorners bisa
             // meleset ~1% sehingga pita tepi 3 px terpotong dan skor turun ke ~41/64.
             al = BoardDetector.alignQuad(frame, approx, ref);
