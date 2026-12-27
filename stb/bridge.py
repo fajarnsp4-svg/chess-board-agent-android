@@ -218,12 +218,42 @@ class Bridge:
                     self.engine_peer = sock
                 else:
                     self.arena = sock
-            if obj.get("fen") and obj.get("side") == "b":
-                # Agen memainkan hitam → lawan (putih) sudah jalan lebih dulu
-                print("[bridge] agen sebagai hitam; FEN awal:", obj["fen"], flush=True)
-            if r != "engine" and obj.get("side"):
+            resync_fen = None
+            old_view = self.state.get("viewSide")
+            if r != "engine":
                 with self.lock:
-                    self.state["side"] = obj.get("side")
+                    old_view = self.state.get("viewSide")
+                    # Sisi agen adalah konfigurasi otoritatif STB (POST /side / setup).
+                    # Hello dari agen yang baru install/restart tidak boleh menimpanya
+                    # (auto-kalibrasi memakai giliran FEN sebagai fallback → salah sisi).
+                    if not self.state.get("side") and obj.get("side") in ("w", "b"):
+                        self.state["side"] = obj["side"]
+                    if obj.get("viewSide") in ("w", "b"):
+                        self.state["viewSide"] = obj["viewSide"]
+                    if obj.get("fen") and not self.state.get("fen"):
+                        # Bridge baru saja restart: adopsi FEN dari agen
+                        self.state["fen"] = obj["fen"]
+                    elif (obj.get("fen") and self.state.get("fen")
+                          and obj["fen"] != self.state["fen"]):
+                        resync_fen = self.state["fen"]
+            if r != "engine" and obj.get("viewSide") and obj["viewSide"] != old_view:
+                print("[bridge] orientasi papan iQOO:",
+                      "Putih bawah" if obj["viewSide"] == "w" else "Hitam bawah (terbalik)",
+                      flush=True)
+            if resync_fen:
+                msg = {"type": "resync", "fen": resync_fen}
+                if self.state.get("side") in ("w", "b"):
+                    msg["side"] = self.state["side"]
+                send_text(sock, msg)
+                print("[bridge] -> resync saat hello:", resync_fen, flush=True)
+            if r != "engine" and self.state.get("side") in ("w", "b") \
+                    and self.state["side"] != obj.get("side"):
+                send_text(sock, {"type": "side", "side": self.state["side"]})
+                print("[bridge] -> side saat hello:", self.state["side"], flush=True)
+            side = self.state.get("side")
+            if obj.get("fen") and side in ("w", "b"):
+                print("[bridge] agen sebagai", "putih" if side == "w" else "hitam",
+                      "; FEN awal:", obj["fen"], flush=True)
             print("[bridge] hello role=", r, "from", sock.getpeername(), flush=True)
         elif typ == "opponent_move":
             fen = obj.get("fen")
@@ -235,8 +265,18 @@ class Bridge:
             if fen:
                 self.play_for(fen, "opponent_move")
         elif typ == "desync":
+            now = time.time()
+            with self.lock:
+                fen = self.state["fen"] or ""
+                if now - getattr(self, "last_resync_ts", 0) < 8 and fen == getattr(self, "last_resync_fen", None):
+                    return
+                self.last_resync_ts = now
+                self.last_resync_fen = fen
             print("[bridge] DESYNC dari agen: observed=", obj.get("observed"), flush=True)
-            send_text(sock, {"type": "resync", "fen": self.state["fen"] or ""})
+            msg = {"type": "resync", "fen": fen}
+            if self.state.get("side") in ("w", "b"):
+                msg["side"] = self.state["side"]
+            send_text(sock, msg)
         elif typ == "bestmove" and sock is self.engine_peer:
             uci = obj.get("uci")
             if uci:
@@ -312,6 +352,29 @@ class Handler(socketserver.BaseRequestHandler):
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
                 return
+            if req.startswith("POST /side HTTP"):
+                length = int(headers.get("content-length", "0"))
+                body = extra
+                while len(body) < length:
+                    body += recv_exact(sock, length - len(body))
+                obj = json.loads(body.decode("utf-8") or "{}")
+                b = self.server.bridge
+                side = obj.get("side")
+                ok = side in ("w", "b")
+                with b.lock:
+                    arena = b.arena
+                    if ok:
+                        b.state["side"] = side
+                if ok and arena is not None:
+                    try:
+                        send_text(arena, {"type": "side", "side": side})
+                        print("[bridge] -> side", side, flush=True)
+                    except Exception:
+                        pass
+                resp = json.dumps({"ok": ok}).encode()
+                sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                return
             if req.startswith("POST /calibrate HTTP"):
                 length = int(headers.get("content-length", "0"))
                 body = extra
@@ -322,10 +385,15 @@ class Handler(socketserver.BaseRequestHandler):
                 with b.lock:
                     arena = b.arena
                 sent = False
+                side = obj.get("side") or b.state.get("side")
+                if side in ("w", "b"):
+                    b.state["side"] = side
                 if arena is not None:
                     msg = {"type": "calibrate"}
                     if obj.get("fen"):
                         msg["fen"] = obj["fen"]
+                    if side in ("w", "b"):
+                        msg["side"] = side
                     try:
                         send_text(arena, msg)
                         sent = True
@@ -363,7 +431,10 @@ class Handler(socketserver.BaseRequestHandler):
                     arena = b.arena
                 if fen and arena is not None:
                     try:
-                        send_text(arena, {"type": "resync", "fen": fen})
+                        msg = {"type": "resync", "fen": fen}
+                        if b.state.get("side") in ("w", "b"):
+                            msg["side"] = b.state["side"]
+                        send_text(arena, msg)
                     except Exception:
                         pass
                 resp = json.dumps({"ok": bool(fen)}).encode()
