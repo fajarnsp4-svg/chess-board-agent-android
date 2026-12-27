@@ -253,6 +253,28 @@ public final class BoardDetector {
         }
     }
 
+    /**
+     * Petakan jendela persegi [ox,oy,ox+size,oy+size] dari ruang warp ke layar
+     * memakai homografi 3x3 row-major (9 double). Murni matematika, tanpa OpenCV,
+     * sehingga bisa diuji di unit test CI.
+     */
+    public static float[] mapQuad(double[] h, double ox, double oy, double size) {
+        double[][] pts = {
+            {ox, oy},
+            {ox + size, oy},
+            {ox + size, oy + size},
+            {ox, oy + size}
+        };
+        float[] q = new float[8];
+        for (int i = 0; i < 4; i++) {
+            double x = pts[i][0], y = pts[i][1];
+            double w = h[6] * x + h[7] * y + h[8];
+            q[i * 2] = (float) ((h[0] * x + h[1] * y + h[2]) / w);
+            q[i * 2 + 1] = (float) ((h[3] * x + h[4] * y + h[5]) / w);
+        }
+        return q;
+    }
+
     public static Alignment alignQuad(Mat rgba, float[] approx, ChessRules ref) {
         char[] exp = expectedOccupancy(ref);
         float cx = 0, cy = 0;
@@ -321,12 +343,15 @@ public final class BoardDetector {
             cand[j + 1] = key;
         }
 
-        // Salin koefisien homografi SEBELUM Mat dilepas: Mat.get pada Mat yang
-        // sudah di-release mengembalikan null → "Attempt to read from null array".
-        double[] hi = new double[9];
+        // `h` memetakan koordinat big → layar, `inv` layar → big. Salin kedua
+        // matriks SEBELUM dilepas: Mat.get pada Mat yang sudah di-release
+        // mengembalikan null → "Attempt to read from null array".
+        double[] hb = new double[9], hi = new double[9];
         for (int r = 0; r < 3; r++) {
-            double[] row = inv.get(r, 0);
-            System.arraycopy(row, 0, hi, r * 3, 3);
+            double[] rh = h.get(r, 0);
+            double[] ri = inv.get(r, 0);
+            System.arraycopy(rh, 0, hb, r * 3, 3);
+            System.arraycopy(ri, 0, hi, r * 3, 3);
         }
         int bestScore = -1, bestOx = ox0, bestOy = oy0, bestSize = GRID;
         boolean bestWb = true;
@@ -366,21 +391,17 @@ public final class BoardDetector {
             big.release(); bigGray8.release(); bigGray.release();
             src.release(); dst.release(); h.release(); inv.release();
         }
-        // Petakan jendela terbaik kembali ke koordinat layar lewat homografi terbalik.
-        float[] q = new float[8];
-        double[][] pts = {
-            {bestOx, bestOy},
-            {bestOx + bestSize, bestOy},
-            {bestOx + bestSize, bestOy + bestSize},
-            {bestOx, bestOy + bestSize}
+        // Petakan jendela terbaik (koordinat big) ke layar dengan `h` (big → layar).
+        float[] q = mapQuad(hb, bestOx, bestOy, bestSize);
+        // Gerbang verifikasi: okupansi dari quad layar final (bukan dari jendela
+        // `big`) harus 64/64 terhadap FEN. Mencegah quad salah diterima diam-diam.
+        float[] logical = bestWb ? q : new float[]{
+            q[4], q[5], q[6], q[7], q[0], q[1], q[2], q[3]
         };
-        for (int i = 0; i < 4; i++) {
-            double x = pts[i][0], y = pts[i][1];
-            double w = hi[6] * x + hi[7] * y + hi[8];
-            q[i * 2] = (float) ((hi[0] * x + hi[1] * y + hi[2]) / w);
-            q[i * 2 + 1] = (float) ((hi[3] * x + hi[4] * y + hi[5]) / w);
-        }
-        return new Alignment(q, bestWb, bestScore);
+        char[] verify = occupancy(rgba, logical);
+        int vm = 0;
+        for (int i = 0; i < 64; i++) if (verify[i] == exp[i]) vm++;
+        return new Alignment(q, bestWb, vm);
     }
 
     /** Kelas okupansi ('.'/'W'/'B') dari satu bidak ChessRules. */
