@@ -265,8 +265,79 @@ public final class BoardDetector {
     }
 
     /**
+     * Tanda tanda visual 64 petak untuk deteksi perubahan langkah tanpa template.
+     * Tiap petak diringkas jadi 8x8 grayscale ternormalisasi terhadap rata-ratanya
+     * + 3 fitur warna. Tahan terhadap tema papan/bidak apa pun, selama posisi papan
+     * dan pencahayaan relatif stabil antarframe.
+     */
+    public static final class Signature {
+        public final float[][] cell = new float[64][67]; // 64 gray + 3 warna
+        public final int w, h;
+
+        public Signature(int w, int h) { this.w = w; this.h = h; }
+    }
+
+    public static Signature frameSignature(Mat rgba, float[] logicalCorners) {
+        if (!init()) throw new IllegalStateException("OpenCV gagal dimuat");
+        Signature s = new Signature(rgba.width(), rgba.height());
+        Mat warped = warp(rgba, logicalCorners);
+        try {
+            Mat small = new Mat();
+            Imgproc.resize(warped, small, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
+            try {
+                for (int r = 0; r < 8; r++) {
+                    for (int c = 0; c < 8; c++) {
+                        float[] f = s.cell[r * 8 + c];
+                        Mat sub = new Mat(small, new Rect(c * CELL, r * CELL, CELL, CELL));
+                        Mat g = new Mat();
+                        Imgproc.cvtColor(sub, g, Imgproc.COLOR_RGBA2GRAY);
+                        Mat g8 = new Mat();
+                        Imgproc.resize(g, g8, new Size(8, 8), 0, 0, Imgproc.INTER_AREA);
+                        double mean = 0;
+                        for (int y = 0; y < 8; y++) {
+                            for (int x = 0; x < 8; x++) mean += g8.get(y, x)[0];
+                        }
+                        mean /= 64.0;
+                        for (int y = 0; y < 8; y++) {
+                            for (int x = 0; x < 8; x++) f[y * 8 + x] = (float) ((g8.get(y, x)[0] - mean) / 100.0);
+                        }
+                        double dr = 0, dg = 0, db = 0;
+                        for (int y = 4; y < CELL; y += 8) {
+                            for (int x = 4; x < CELL; x += 8) {
+                                double[] p = sub.get(y, x);
+                                dr += p[0]; dg += p[1]; db += p[2];
+                            }
+                        }
+                        f[64] = (float) ((dr - dg) / 36.0 / 255.0);
+                        f[65] = (float) ((dg - db) / 36.0 / 255.0);
+                        f[66] = (float) (mean / 255.0);
+                        sub.release(); g.release(); g8.release();
+                    }
+                }
+            } finally { small.release(); }
+        } finally { warped.release(); }
+        return s;
+    }
+
+    /** Selisih rata-rata per petak antara dua signature (0 = identik). */
+    public static float[] signatureDiff(Signature a, Signature b) {
+        float[] d = new float[64];
+        for (int sq = 0; sq < 64; sq++) {
+            float[] fa = a.cell[sq], fb = b.cell[sq];
+            double sum = 0;
+            for (int i = 0; i < 64; i++) sum += Math.abs(fa[i] - fb[i]);
+            sum += 2.0 * Math.abs(fa[64] - fb[64]) + 2.0 * Math.abs(fa[65] - fb[65])
+                    + 4.0 * Math.abs(fa[66] - fb[66]);
+            d[sq] = (float) (sum / 72.0);
+        }
+        return d;
+    }
+
+    /**
      * Deteksi otomatis 4 sudut papan [TL,TR,BR,BL] dalam koordinat frame asli.
-     * Strategi: 7x7 inner chessboard corners (OpenCV) + fallback kontur 4-sudut.
+     * Strategi utama: segmen warna hangat papan (tema tan/coklat seperti Chess.com)
+     * + refinement garis grid 9x9 (tahan tertutup bidak), lalu fallback
+     * 7x7 inner chessboard corners dan kontur 4-sudut.
      * Mengembalikan null bila tidak ada kandidat yang meyakinkan.
      */
     public static float[] findBoardCorners(Mat rgba) {
@@ -280,6 +351,11 @@ public final class BoardDetector {
         Mat gray = new Mat();
         Imgproc.cvtColor(small, gray, Imgproc.COLOR_RGBA2GRAY);
         try {
+            // 0) Papan digital bertema coklat/tan: warna petak hangat, bidak menutupi
+            //    pola checkerboard sehingga findChessboardCorners(7,7) gagal.
+            float[] warm = findWarmBoardQuad(small, gray, bw, bh, baseScale);
+            if (warm != null && validQuad(warm, W, H)) return warm;
+
             // 1) Chessboard 8x8 = 7x7 sudut dalam
             float[] subScales = {1f, 0.75f, 0.55f};
             for (float ss : subScales) {
@@ -398,6 +474,145 @@ public final class BoardDetector {
             gray.release();
             small.release();
         }
+    }
+
+    /**
+     * Deteksi papan bertema hangat (tan/terracotta seperti Chess.com) dari warna petak,
+     * lalu perbaiki 4 sudut memakai periodisitas 9 garis grid (8 petak).
+     * Bidak di tengah petak tidak mengganggu karena warna latar diambil dari tepi petak
+     * dan energi gradient dijumlahkan sepanjang garis.
+     */
+    private static float[] findWarmBoardQuad(Mat small, Mat gray, int bw, int bh, float baseScale) {
+        Mat rgb = new Mat(), hsv = new Mat(), mask = new Mat();
+        try {
+            Imgproc.cvtColor(small, rgb, Imgproc.COLOR_RGBA2RGB);
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV);
+            List<Mat> hsvCh = new ArrayList<>();
+            List<Mat> rgbCh = new ArrayList<>();
+            Core.split(hsv, hsvCh);
+            Core.split(rgb, rgbCh);
+            try {
+                Mat warmHue = new Mat();
+                Core.bitwise_or(Core.compare(hsvCh.get(0), new Scalar(28), Core.CMP_LT),
+                        Core.compare(hsvCh.get(0), new Scalar(170), Core.CMP_GT), warmHue);
+                Mat m = new Mat();
+                Core.bitwise_and(warmHue, Core.compare(hsvCh.get(1), new Scalar(45), Core.CMP_GE), m);
+                Core.bitwise_and(m, Core.compare(hsvCh.get(2), new Scalar(75), Core.CMP_GE), m);
+                Mat rb = new Mat();
+                Core.subtract(rgbCh.get(0), rgbCh.get(2), rb); // R - B
+                Core.bitwise_and(m, Core.compare(rb, new Scalar(25), Core.CMP_GT), m);
+                Imgproc.morphologyEx(m, mask, Imgproc.MORPH_CLOSE,
+                        Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(9, 9)));
+                m.release(); rb.release(); warmHue.release();
+            } finally {
+                for (Mat m : hsvCh) m.release();
+                for (Mat m : rgbCh) m.release();
+            }
+
+            List<MatOfPoint> contours = new ArrayList<>();
+            Mat hier = new Mat();
+            Imgproc.findContours(mask, contours, hier, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE);
+            hier.release();
+            MatOfPoint bestContour = null;
+            double bestArea = 0.05 * bw * bh;
+            for (MatOfPoint c : contours) {
+                double a = Imgproc.contourArea(c);
+                if (a > bestArea) { bestArea = a; bestContour = c; }
+            }
+            if (bestContour == null) return null;
+
+            float[] qSmall = null;
+            MatOfPoint2f c2 = new MatOfPoint2f(bestContour.toArray());
+            MatOfPoint2f approx = new MatOfPoint2f();
+            double peri = Imgproc.arcLength(c2, true);
+            Imgproc.approxPolyDP(c2, approx, 0.03 * peri, true);
+            Point[] ap = approx.toArray();
+            if (ap.length == 4) {
+                Point[] ordered = orderPoints(ap);
+                qSmall = new float[8];
+                for (int i = 0; i < 4; i++) {
+                    qSmall[i * 2] = (float) ordered[i].x;
+                    qSmall[i * 2 + 1] = (float) ordered[i].y;
+                }
+            }
+            c2.release(); approx.release();
+            if (qSmall == null) {
+                Rect r = Imgproc.boundingRect(bestContour);
+                qSmall = new float[]{ r.x, r.y, r.x + r.width, r.y,
+                        r.x + r.width, r.y + r.height, r.x, r.y + r.height };
+            }
+
+            float[] refined = refineQuadWithGrid(gray, qSmall, bw, bh);
+            float[] q = refined != null ? refined : qSmall;
+            float inv = 1f / baseScale;
+            float[] out = new float[8];
+            for (int i = 0; i < 8; i++) out[i] = q[i] * inv;
+            return out;
+        } finally {
+            rgb.release(); hsv.release(); mask.release();
+        }
+    }
+
+    /** Cari 9 garis grid berjarak sama (8 petak) di sekitar kandidat sudut. */
+    private static float[] refineQuadWithGrid(Mat gray, float[] q, int bw, int bh) {
+        Mat sx = new Mat(), sy = new Mat();
+        try {
+            Imgproc.Sobel(gray, sx, CvType.CV_32F, 1, 0, new Size(3, 3));
+            Imgproc.Sobel(gray, sy, CvType.CV_32F, 0, 1, new Size(3, 3));
+            double[] gx = new double[bw], gy = new double[bh];
+            for (int y = 0; y < bh; y++) {
+                for (int x = 0; x < bw; x++) {
+                    gx[x] += Math.abs(sx.get(y, x)[0]);
+                    gy[y] += Math.abs(sy.get(y, x)[0]);
+                }
+            }
+            for (int x = 0; x < bw; x++) gx[x] /= Math.max(1, bh);
+            for (int y = 0; y < bh; y++) gy[y] /= Math.max(1, bw);
+
+            double step0 = ((q[2] - q[0]) / 8.0 + (q[5] - q[1]) / 8.0) * 0.5;
+            if (step0 < 10 || step0 > Math.min(bw, bh) * 0.35) return null;
+            double best = -1;
+            double bestStep = step0, bestX = q[0], bestY = q[1];
+            for (double step = step0 * 0.96; step <= step0 * 1.04; step += 0.4) {
+                if (q[0] + 8 * step >= bw - 1 || q[1] + 8 * step >= bh - 1) continue;
+                for (double offx = q[0] - 6; offx <= q[0] + 6; offx += 0.5) {
+                    if (offx < 0 || offx + 8 * step >= bw) continue;
+                    double ex = 0;
+                    for (int i = 0; i < 9; i++) ex += gx[(int) Math.round(offx + i * step)];
+                    ex /= 9.0;
+                    for (double offy = q[1] - 6; offy <= q[1] + 6; offy += 0.5) {
+                        if (offy < 0 || offy + 8 * step >= bh) continue;
+                        double ey = 0;
+                        for (int i = 0; i < 9; i++) ey += gy[(int) Math.round(offy + i * step)];
+                        ey /= 9.0;
+                        double score = ex + ey;
+                        if (score > best) {
+                            best = score; bestStep = step; bestX = offx; bestY = offy;
+                        }
+                    }
+                }
+            }
+            if (best < 0) return null;
+            return new float[]{
+                    (float) bestX, (float) bestY,
+                    (float) (bestX + 8 * bestStep), (float) bestY,
+                    (float) (bestX + 8 * bestStep), (float) (bestY + 8 * bestStep),
+                    (float) bestX, (float) (bestY + 8 * bestStep)
+            };
+        } finally {
+            sx.release(); sy.release();
+        }
+    }
+
+    private static Point[] orderPoints(Point[] p) {
+        int tl = 0, tr = 1, br = 2, bl = 3;
+        for (int i = 1; i < 4; i++) {
+            if (p[i].x + p[i].y < p[tl].x + p[tl].y) tl = i;
+            if (p[i].x - p[i].y > p[tr].x - p[tr].y) tr = i;
+            if (p[i].x + p[i].y > p[br].x + p[br].y) br = i;
+            if (p[i].x - p[i].y < p[bl].x - p[bl].y) bl = i;
+        }
+        return new Point[]{ p[tl], p[tr], p[br], p[bl] };
     }
 
     /** Urutkan 4 titik ke [TL,TR,BR,BL] lalu skalakan ke koordinat frame asli. */

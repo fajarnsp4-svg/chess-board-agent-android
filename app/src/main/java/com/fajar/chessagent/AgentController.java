@@ -45,6 +45,10 @@ public final class AgentController {
     private volatile String stbUrl;
     private volatile boolean whiteBottom = true;
     private volatile BoardDetector.Prototypes protos;
+    private volatile BoardDetector.Signature lastSig; // baseline visual untuk deteksi perubahan langkah
+    private volatile BoardDetector.Signature prevSig; // frame sebelumnya (deteksi animasi)
+    private volatile String stableCandidate = null;
+    private volatile int stableCount = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
     private volatile boolean autoCalRequest = false;
     private volatile boolean autoCalBusy = false;
@@ -67,6 +71,10 @@ public final class AgentController {
 
     public static void status(String s) {
         final String msg = "[" + java.text.SimpleDateFormat.getInstance().format(new java.util.Date()) + "] " + s;
+        AgentController c = instance;
+        if (c != null && c.running && s.contains("kalibrasi")) {
+            c.send("status", "message", s);
+        }
         MAIN.post(() -> {
             StatusListener l = statusListener;
             if (l != null) l.onStatus(msg);
@@ -121,8 +129,12 @@ public final class AgentController {
         }
         try {
             BoardDetector.Prototypes p = BoardDetector.learn(frame, logical, fen);
+            BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
             synchronized (c.lock) {
                 c.protos = p;
+                c.lastSig = sig;
+                c.stableCandidate = null;
+                c.stableCount = 0;
                 c.state = ChessRules.fromFen(fen);
                 c.awaitingBoard = false;
             }
@@ -166,21 +178,29 @@ public final class AgentController {
             return false;
         }
         try {
-            BoardDetector.Prototypes pW = BoardDetector.learn(frame, AgentSettings.logicalCorners(quad, true), fen);
-            BoardDetector.Prototypes pB = BoardDetector.learn(frame, AgentSettings.logicalCorners(quad, false), fen);
+            float[] logicalW = AgentSettings.logicalCorners(quad, true);
+            float[] logicalB = AgentSettings.logicalCorners(quad, false);
+            BoardDetector.Prototypes pW = BoardDetector.learn(frame, logicalW, fen);
+            BoardDetector.Prototypes pB = BoardDetector.learn(frame, logicalB, fen);
             boolean wb = pW.quality <= pB.quality;
             BoardDetector.Prototypes best = wb ? pW : pB;
-            if (best.quality > 0.12f) {
+            // Deteksi perubahan langkah tidak bergantung template, jadi FEN yang sedikit
+            // berbeda (mis. STB belum sinkron satu langkah) tetap boleh dikalibrasi.
+            if (best.quality > 0.25f) {
                 status("Auto-kalibrasi: FEN tidak cocok dengan papan (q=" + String.format("%.3f", best.quality)
                         + "); cek FEN / kalibrasi manual");
                 return false;
             }
+            BoardDetector.Signature sig = BoardDetector.frameSignature(frame, wb ? logicalW : logicalB);
             AgentSettings.setScreenCorners(ctx, quad, w, h);
             AgentSettings.setWhiteBottom(ctx, wb);
             AgentSettings.setInitialFen(ctx, fen);
             synchronized (c.lock) {
                 c.whiteBottom = wb;
                 c.protos = best;
+                c.lastSig = sig;
+                c.stableCandidate = null;
+                c.stableCount = 0;
                 c.state = ChessRules.fromFen(fen);
                 c.awaitingBoard = false;
             }
@@ -381,9 +401,8 @@ public final class AgentController {
                 }
             }
         }
-        BoardDetector.Prototypes p = protos;
         float[] screen = AgentSettings.screenCorners(app);
-        if (p == null || screen == null || screen.length != 8) return;
+        if (screen == null || screen.length != 8) return;
 
         float[] logical = AgentSettings.logicalCorners(screen, whiteBottom);
         int cw = AgentSettings.captureWidth(app), ch = AgentSettings.captureHeight(app);
@@ -394,49 +413,93 @@ public final class AgentController {
             }
         }
 
-        BoardDetector.Observation obs = BoardDetector.detect(rgba, logical, p);
+        BoardDetector.Signature sig = BoardDetector.frameSignature(rgba, logical);
         synchronized (lock) {
-            if (obs.confidence < MIN_CONFIDENCE) {
-                long now = System.currentTimeMillis();
-                if (now - lastStatusAt > 2000) {
-                    lastStatusAt = now;
-                    status("Keyakinan deteksi rendah: " + String.format("%.2f", obs.confidence));
-                }
+            BoardDetector.Signature base = lastSig;
+            BoardDetector.Signature prev = prevSig;
+            prevSig = sig;
+            if (base == null || base.w != sig.w || base.h != sig.h) {
+                lastSig = sig;
                 return;
             }
-            if (awaitingBoard) {
-                if (sameBoard(obs.board, state.board)) {
-                    awaitingBoard = false;
-                    status("Papan cocok setelah eksekusi");
-                }
-                return;
-            }
-            if (sameBoard(obs.board, state.board)) return;
+            float[] motionArr = prev != null && prev.w == sig.w && prev.h == sig.h
+                    ? BoardDetector.signatureDiff(prev, sig) : new float[64];
+            float motion = 0;
+            for (float v : motionArr) motion = Math.max(motion, v);
 
-            // Cari satu-satunya langkah legal yang menghasilkan papan teramati
+            if (awaitingBoard) {
+                // Setelah eksekusi gestur kita, tunggu animasi berhenti lalu jadikan
+                // papan saat ini sebagai baseline baru.
+                if (motion < 0.045f) {
+                    stableCount++;
+                    if (stableCount >= 2) {
+                        awaitingBoard = false;
+                        lastSig = sig;
+                        stableCandidate = null;
+                        stableCount = 0;
+                        status("Papan stabil setelah eksekusi");
+                    }
+                } else stableCount = 0;
+                return;
+            }
+
+            float[] diff = BoardDetector.signatureDiff(base, sig);
+            float maxDiff = 0;
+            for (float v : diff) maxDiff = Math.max(maxDiff, v);
+            if (motion < 0.025f) {
+                // Masih ada animasi / transisi: jangan timpa baseline
+                return;
+            }
+            if (maxDiff < 0.05f) {
+                // Papan stabil dan tidak berubah: perbarui baseline perlahan
+                lastSig = sig;
+                stableCandidate = null;
+                stableCount = 0;
+                return;
+            }
+
+            // Cari langkah legal yang kedua petaknya (from & to) ikut berubah.
+            // Highlight kotak terakhir bisa ikut berubah (±4 petak), jadi izinkan
+            // perubahan tambahan selama langkahnya unik.
+            float thresh = Math.max(0.035f, maxDiff * 0.35f);
             java.util.List<ChessRules.Move> matches = new java.util.ArrayList<>();
             for (ChessRules.Move m : state.legalMoves()) {
-                ChessRules n = state.copy();
-                n.apply(m);
-                if (sameBoard(n.board, obs.board)) matches.add(m);
+                if (diff[m.from] < thresh || diff[m.to] < thresh) continue;
+                int extra = 0;
+                for (int sq = 0; sq < 64; sq++) {
+                    if (sq == m.from || sq == m.to) continue;
+                    if (diff[sq] >= thresh) extra++;
+                }
+                if (extra <= 4) matches.add(m);
             }
             if (matches.size() == 1) {
-                ChessRules.Move m = matches.get(0);
-                state.apply(m);
-                awaitingBoard = true;
-                String fen = state.toFen();
-                status("Terdeteksi langkah lawan: " + m.uci().toUpperCase()
-                        + " (conf " + String.format("%.2f", obs.confidence) + ")");
-                send("opponent_move", "uci", m.uci(), "fen", fen,
-                        "confidence", String.format("%.2f", obs.confidence));
-            } else if (matches.size() > 1) {
-                status("Papan ambigu (" + matches.size() + " kandidat), menunggu frame stabil");
+                String uci = matches.get(0).uci();
+                if (uci.equals(stableCandidate)) stableCount++;
+                else { stableCandidate = uci; stableCount = 1; }
+                if (stableCount >= 2) {
+                    ChessRules.Move m = matches.get(0);
+                    state.apply(m);
+                    awaitingBoard = true;
+                    lastSig = sig;
+                    stableCandidate = null;
+                    stableCount = 0;
+                    status("Terdeteksi langkah lawan: " + m.uci().toUpperCase()
+                            + " (diff " + String.format("%.2f", maxDiff) + ")");
+                    send("opponent_move", "uci", m.uci(), "fen", state.toFen(), "confidence", "0.90");
+                }
             } else {
+                stableCandidate = null;
+                stableCount = 0;
                 long now = System.currentTimeMillis();
-                if (now - lastStatusAt > 2000) {
+                if (now - lastStatusAt > 2500) {
                     lastStatusAt = now;
-                    status("Papan tak cocok dengan legal move → kemungkinan desync");
-                    send("desync", "observed", obs.boardPlacement(), "expected", state.toFen());
+                    if (matches.size() > 1) {
+                        status("Papan ambigu (" + matches.size() + " kandidat), menunggu stabil");
+                    } else {
+                        status("Perubahan papan tak cocok legal move (diff="
+                                + String.format("%.2f", maxDiff) + ") → kemungkinan desync");
+                        send("desync", "expected", state.toFen());
+                    }
                 }
             }
         }
