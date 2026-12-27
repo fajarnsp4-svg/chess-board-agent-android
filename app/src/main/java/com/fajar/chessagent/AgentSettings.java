@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 
 /** Konfigurasi kalibrasi yang dipersistensi di perangkat (tanpa root). */
 public final class AgentSettings {
+    /** Sama dengan batas downscale ScreenCaptureService.updatePreview: max edge 900 px. */
+    public static final int CANON_MAX_EDGE = 900;
     private static final String PREF = "chess_agent_prefs";
     private static final String STB_URL = "stb_url";
     private static final String WHITE_BOTTOM = "white_bottom"; // true = putih di bawah, false = diputar 180°
@@ -52,8 +54,23 @@ public final class AgentSettings {
         p(ctx).edit().putString(INITIAL_FEN, fen).apply();
     }
 
+    /**
+     * Ukuran kanonik yang identik dengan preview yang di-upload ke STB
+     * (ScreenCaptureService.updatePreview: max edge 900 px). Murni matematika.
+     */
+    public static int[] canonicalSize(int fullW, int fullH) {
+        if (fullW <= 0 || fullH <= 0) return null;
+        float scale = Math.min(1f, (float) CANON_MAX_EDGE / Math.max(fullW, fullH));
+        return new int[]{ Math.max(1, (int) (fullW * scale)),
+                          Math.max(1, (int) (fullH * scale)) };
+    }
+
+    /** Kalibrasi hanya sah bila disimpan dalam ruang kanonik yang sama dengan STB. */
     public static boolean hasCalibration(Context ctx) {
-        return p(ctx).contains(CORNERS) && p(ctx).getInt(CAP_W, 0) > 0;
+        int cw = captureWidth(ctx), ch = captureHeight(ctx);
+        if (!p(ctx).contains(CORNERS) || cw <= 0 || ch <= 0) return false;
+        int[] canon = canonicalSize(cw, ch);
+        return canon != null && canon[0] == cw && canon[1] == ch;
     }
 
     /** Simpan 4 sudut layar [TL,TR,BR,BL] dan ukuran frame saat kalibrasi. */

@@ -173,11 +173,24 @@ public final class BoardDetector {
      * Terukur pada frame iQOO nyata: 64/64 cocok dengan FEN otoritatif, termasuk
      * saat ada highlight langkah terakhir/toast. Indeks 0 = a8, 63 = h1.
      */
+    /** Metrik mentah yang dipakai classifier: satu sumber untuk keputusan & diagnostik. */
+    public static final class OccMetrics {
+        public final char[] occ = new char[64];
+        public final double[] dark = new double[64];
+        public final double[] bright = new double[64];
+        public final double[] bg = new double[64];
+    }
+
     public static char[] occupancy(Mat rgba, float[] logicalCorners) {
+        return occupancyMetrics(rgba, logicalCorners).occ;
+    }
+
+    /** Okupansi + metrik per petak dari frame, memakai classifier yang sama persis. */
+    public static OccMetrics occupancyMetrics(Mat rgba, float[] logicalCorners) {
         if (!init()) throw new IllegalStateException("OpenCV gagal dimuat");
         Mat warped = warp(rgba, logicalCorners);
         try {
-            return occupancyWarped(warped);
+            return occupancyMetricsWarped(warped);
         } finally {
             warped.release();
         }
@@ -185,6 +198,10 @@ public final class BoardDetector {
 
     /** Okupansi dari citra yang sudah di-warp ke GRID x GRID (satu bulk read, tanpa JNI per piksel). */
     public static char[] occupancyWarped(Mat warped) {
+        return occupancyMetricsWarped(warped).occ;
+    }
+
+    public static OccMetrics occupancyMetricsWarped(Mat warped) {
         Mat gray8 = new Mat();
         Mat gray = new Mat();
         try {
@@ -199,8 +216,9 @@ public final class BoardDetector {
     }
 
     /** Klasifikasi 3 kelas ('.'/'W'/'B') dari grayscale 32F GRID x GRID. */
-    private static char[] occFromGray(float[] g) {
-        char[] out = new char[64];
+    static OccMetrics occFromGray(float[] g) {
+        OccMetrics m = new OccMetrics();
+        double cellArea = (double) CELL * CELL;
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 int base = (r * CELL) * GRID + c * CELL;
@@ -224,11 +242,14 @@ public final class BoardDetector {
                         else if (v > bg + 38) bright++;
                     }
                 }
-                out[r * 8 + c] = dark > (CELL * CELL) * 0.18
-                        ? 'B' : (bright > (CELL * CELL) * 0.05 ? 'W' : '.');
+                int sq = r * 8 + c;
+                m.bg[sq] = bg;
+                m.dark[sq] = dark / cellArea;
+                m.bright[sq] = bright / cellArea;
+                m.occ[sq] = m.dark[sq] > 0.18 ? 'B' : (m.bright[sq] > 0.05 ? 'W' : '.');
             }
         }
-        return out;
+        return m;
     }
 
     /** Kelas okupansi ('.'/'W'/'B') dari satu bidak ChessRules. */

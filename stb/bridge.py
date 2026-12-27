@@ -620,6 +620,22 @@ class Handler(socketserver.BaseRequestHandler):
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
                 return
+            if req.startswith("POST /diag HTTP"):
+                # Minta laporan diagnostik lengkap dari agen (tanpa install ulang APK).
+                b = self.server.bridge
+                with b.lock:
+                    arena = b.arena
+                sent = False
+                if arena is not None:
+                    try:
+                        send_text(arena, {"type": "diag"})
+                        sent = True
+                    except Exception:
+                        pass
+                resp = json.dumps({"ok": sent}).encode()
+                sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                return
             if req.startswith("POST /fen HTTP"):
                 length = int(headers.get("content-length", "0"))
                 body = extra

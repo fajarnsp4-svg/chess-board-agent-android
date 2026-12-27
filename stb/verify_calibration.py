@@ -108,7 +108,9 @@ def verify(img, w, h, fen, label):
 
 
 def main():
-    img = cv2.imread('/root/opencode/chess-agent/last_frame.jpg')
+    import sys
+    path = sys.argv[1] if len(sys.argv) > 1 else '/root/opencode/chess-agent/last_frame.jpg'
+    img = cv2.imread(path)
     assert img is not None, "last_frame.jpg tidak ada"
     ph, pw = img.shape[:2]
     # FEN otoritatif DITURUNKAN dari frame nyata (bukan string basi yang di-hardcode)

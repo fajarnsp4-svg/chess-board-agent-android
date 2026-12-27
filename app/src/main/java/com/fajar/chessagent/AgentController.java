@@ -12,6 +12,8 @@ import okhttp3.WebSocketListener;
 import okio.ByteString;
 import org.json.JSONObject;
 import org.opencv.core.Mat;
+import org.opencv.core.Size;
+import org.opencv.imgproc.Imgproc;
 
 /**
  * Orkestrator di HP: baca papan → cocokkan dengan legal move → kirim ke STB
@@ -56,6 +58,7 @@ public final class AgentController {
     private volatile boolean autoCalRequest = false;
     private volatile boolean autoCalBusy = false;
     private long lastAutoTry = 0;
+    private long lastDiagAt = 0;
     private final Object lock = new Object();
     private ChessRules state = ChessRules.start();
     private long lastStatusAt = 0;
@@ -68,22 +71,16 @@ public final class AgentController {
         this.agentSide = whiteBottom ? "w" : "b";
     }
 
-    /** Setel ulang baseline visual dari frame terakhir (dipakai saat resync FEN). */
+    /** Setel ulang baseline visual dari frame kanonik terakhir (dipakai saat resync FEN). */
     private void refreshBaseline() {
-        android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
         float[] screen = AgentSettings.screenCorners(app);
-        if (bmp == null || screen == null || screen.length != 8) return;
-        Mat rgba = bitmapToRgba(bmp);
+        if (screen == null || screen.length != 8) return;
+        Mat rgba = previewMatForCalibration();
+        if (rgba == null) return;
         try {
-            float[] logical = AgentSettings.logicalCorners(screen, whiteBottom);
             int cw = AgentSettings.captureWidth(app), ch = AgentSettings.captureHeight(app);
-            int w = bmp.getWidth(), h = bmp.getHeight();
-            if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
-                for (int i = 0; i < 8; i += 2) {
-                    logical[i] = logical[i] * w / cw;
-                    logical[i + 1] = logical[i + 1] * h / ch;
-                }
-            }
+            if (cw != rgba.width() || ch != rgba.height()) return; // kalibrasi basi → tunggu STB
+            float[] logical = AgentSettings.logicalCorners(screen, whiteBottom);
             lastSig = BoardDetector.frameSignature(rgba, logical);
             lastOcc = BoardDetector.occupancy(rgba, logical);
             prevSig = null;
@@ -177,45 +174,53 @@ public final class AgentController {
         if (c == null) return false;
         float[] screen = AgentSettings.screenCorners(ctx);
         if (screen == null || screen.length != 8) return false;
-        float[] quad = screen;
-        int cw = AgentSettings.captureWidth(ctx), ch = AgentSettings.captureHeight(ctx);
-        if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
-            quad = new float[8];
-            for (int i = 0; i < 8; i += 2) {
-                quad[i] = screen[i] * w / cw;
-                quad[i + 1] = screen[i + 1] * h / ch;
-            }
-        }
         try {
-            ChessRules ref = ChessRules.fromFen(fen);
-            char[] occW = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, true));
-            char[] occB = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, false));
-            int scoreW = BoardDetector.occupancyMatch(occW, ref);
-            int scoreB = BoardDetector.occupancyMatch(occB, ref);
-            boolean whiteBottom = scoreW > scoreB;
-            int match = Math.max(scoreW, scoreB);
-            if (match != 64) {
-                status("Kalibrasi ditolak: okupansi papan vs FEN " + match
-                        + "/64 (dibutuhkan eksak 64/64)");
-                return false;
+            Mat canon = canonicalMat(frame, w, h);
+            if (canon == null) return false;
+            try {
+                int cw = canon.width(), ch = canon.height();
+                float[] quad = screen;
+                int storedW = AgentSettings.captureWidth(ctx), storedH = AgentSettings.captureHeight(ctx);
+                if (storedW > 0 && storedH > 0 && (storedW != cw || storedH != ch)) {
+                    quad = new float[8];
+                    for (int i = 0; i < 8; i += 2) {
+                        quad[i] = screen[i] * cw / storedW;
+                        quad[i + 1] = screen[i + 1] * ch / storedH;
+                    }
+                }
+                ChessRules ref = ChessRules.fromFen(fen);
+                char[] occW = BoardDetector.occupancy(canon, AgentSettings.logicalCorners(quad, true));
+                char[] occB = BoardDetector.occupancy(canon, AgentSettings.logicalCorners(quad, false));
+                int scoreW = BoardDetector.occupancyMatch(occW, ref);
+                int scoreB = BoardDetector.occupancyMatch(occB, ref);
+                boolean whiteBottom = scoreW > scoreB;
+                int match = Math.max(scoreW, scoreB);
+                if (match != 64) {
+                    status("Kalibrasi ditolak: okupansi papan vs FEN " + match
+                            + "/64 (dibutuhkan eksak 64/64)");
+                    return false;
+                }
+                char[] occ = whiteBottom ? occW : occB;
+                float[] logical = AgentSettings.logicalCorners(quad, whiteBottom);
+                BoardDetector.Signature sig = BoardDetector.frameSignature(canon, logical);
+                AgentSettings.setScreenCorners(ctx, quad, cw, ch);
+                AgentSettings.setWhiteBottom(ctx, whiteBottom);
+                synchronized (c.lock) {
+                    c.whiteBottom = whiteBottom;
+                    c.lastOcc = occ;
+                    c.lastSig = sig;
+                    c.stableCandidate = null;
+                    c.stableCount = 0;
+                    c.state = ref;
+                    c.awaitingBoard = false;
+                }
+                c.sendHello();
+                status("Kalibrasi OK (okupansi 64/64, "
+                        + (whiteBottom ? "Putih bawah" : "Hitam bawah") + ", " + fen + ")");
+                return true;
+            } finally {
+                if (canon != frame) canon.release();
             }
-            char[] occ = whiteBottom ? occW : occB;
-            float[] logical = AgentSettings.logicalCorners(quad, whiteBottom);
-            BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
-            AgentSettings.setWhiteBottom(ctx, whiteBottom);
-            synchronized (c.lock) {
-                c.whiteBottom = whiteBottom;
-                c.lastOcc = occ;
-                c.lastSig = sig;
-                c.stableCandidate = null;
-                c.stableCount = 0;
-                c.state = ref;
-                c.awaitingBoard = false;
-            }
-            c.sendHello();
-            status("Kalibrasi OK (okupansi 64/64, "
-                    + (whiteBottom ? "Putih bawah" : "Hitam bawah") + ", " + fen + ")");
-            return true;
         } catch (Throwable t) {
             status("Kalibrasi gagal: " + t.getMessage());
             return false;
@@ -304,9 +309,13 @@ public final class AgentController {
                         return;
                     }
                     uploadDebugFrame(c.app, bmp);
-                    Mat m = bitmapToRgba(bmp);
+                    Mat m = previewMatForCalibration();
+                    if (m == null) {
+                        status("Auto-kalibrasi: frame kanonik belum tersedia");
+                        return;
+                    }
                     try {
-                        autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
+                        autoCalibrate(c.app, m, m.width(), m.height(),
                                 c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app),
                                 c.pendingQuad);
                     } finally { m.release(); }
@@ -371,58 +380,85 @@ public final class AgentController {
     }
 
     /**
+     * Normalisasi ke ukuran kanonik STB (max edge 900 px, sama persis dengan
+     * ScreenCaptureService.updatePreview / last_frame.jpg). return `frame`
+     * tanpa alokasi bila sudah kanonik (caller tak boleh me-release-nya).
+     */
+    private static Mat canonicalMat(Mat frame, int w, int h) {
+        int[] c = AgentSettings.canonicalSize(w, h);
+        if (c == null) return null;
+        if (c[0] == w && c[1] == h) return frame;
+        Mat out = new Mat();
+        Imgproc.resize(frame, out, new Size(c[0], c[1]), 0, 0, Imgproc.INTER_LINEAR);
+        return out;
+    }
+
+    /**
      * Kalibrasi dari SATU sumber kebenaran geometri: quad otoritatif dari STB.
-     * Tidak ada deteksi sudut/heuristik di perangkat; satu warp + bukti eksak
-     * 64/64 untuk salah satu orientasi, selain itu ditolak dengan skor nyata.
+     * Setiap frame (preview maupun penuh) dinormalisasi ke ukuran kanonik STB
+     * sebelum warp, sehingga APK & STB mengklasifikasikan pipeline piksel yang
+     * identik. Bukti eksak 64/64, tanpa deteksi sudut/heuristik/ambang baru.
      */
     public static synchronized boolean autoCalibrate(Context ctx, Mat frame, int w, int h,
                                                      String fen, float[] quadNorm) {
         AgentController c = instance;
         if (c == null) return false;
-        float[] quad = AgentSettings.scaleNormalizedQuad(quadNorm, w, h);
-        if (quad == null) {
-            status("Auto-kalibrasi: quad otoritatif invalid");
+        Mat canon = canonicalMat(frame, w, h);
+        if (canon == null) {
+            status("Auto-kalibrasi: ukuran frame invalid");
             return false;
         }
-        final ChessRules ref;
         try {
-            ref = ChessRules.fromFen(fen);
-        } catch (Throwable t) {
-            status("Auto-kalibrasi gagal: FEN invalid: " + t.getMessage());
-            return false;
-        }
-        StringBuilder qs = new StringBuilder();
-        for (int i = 0; i < 8; i += 2) {
-            if (qs.length() > 0) qs.append(' ');
-            qs.append('(').append((int) quad[i]).append(',').append((int) quad[i + 1]).append(')');
-        }
-        status("Quad otoritatif dari STB: " + qs + " @ " + w + "x" + h);
-        try {
-            char[] occW = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, true));
-            char[] occB = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, false));
-            int scoreW = BoardDetector.occupancyMatch(occW, ref);
-            int scoreB = BoardDetector.occupancyMatch(occB, ref);
+            int cw = canon.width(), ch = canon.height();
+            float[] quad = AgentSettings.scaleNormalizedQuad(quadNorm, cw, ch);
+            if (quad == null) {
+                status("Auto-kalibrasi: quad otoritatif invalid");
+                return false;
+            }
+            final ChessRules ref;
+            try {
+                ref = ChessRules.fromFen(fen);
+            } catch (Throwable t) {
+                status("Auto-kalibrasi gagal: FEN invalid: " + t.getMessage());
+                return false;
+            }
+            StringBuilder qs = new StringBuilder();
+            for (int i = 0; i < 8; i += 2) {
+                if (qs.length() > 0) qs.append(' ');
+                qs.append('(').append((int) quad[i]).append(',').append((int) quad[i + 1]).append(')');
+            }
+            status("Quad otoritatif dari STB: " + qs + " @ " + cw + "x" + ch
+                    + " (kanonik, input " + w + "x" + h + ")");
+            BoardDetector.OccMetrics mW =
+                    BoardDetector.occupancyMetrics(canon, AgentSettings.logicalCorners(quad, true));
+            BoardDetector.OccMetrics mB =
+                    BoardDetector.occupancyMetrics(canon, AgentSettings.logicalCorners(quad, false));
+            char[] exp = BoardDetector.expectedOccupancy(ref);
+            int scoreW = BoardDetector.occupancyMatch(mW.occ, ref);
+            int scoreB = BoardDetector.occupancyMatch(mB.occ, ref);
             boolean whiteBottom = scoreW > scoreB;
             int match = Math.max(scoreW, scoreB);
             status("Orientasi dari okupansi 64 petak: Putih bawah=" + scoreW
                     + "/64, Hitam bawah=" + scoreB + "/64 → "
                     + (whiteBottom ? "Putih bawah" : "Hitam bawah") + " (" + match + "/64)");
             if (match != 64) {
+                BoardDetector.OccMetrics m = whiteBottom ? mW : mB;
                 status("Auto-kalibrasi: FEN tidak cocok dengan quad otoritatif (okupansi "
-                        + match + "/64); minta FEN otoritatif");
+                        + match + "/64, beda: " + formatDiff(m.occ, exp, 12) + "); minta FEN otoritatif");
+                emitDiagnostic("kalibrasi-gagal", frame, w, h, quadNorm, fen, false);
                 toast(ctx.getApplicationContext(), "Auto-kalibrasi: FEN tidak cocok ("
-                        + match + "/64)");
+                        + match + "/64) — detail di log STB");
                 return false;
             }
-            char[] occ = whiteBottom ? occW : occB;
+            BoardDetector.OccMetrics m = whiteBottom ? mW : mB;
             float[] logical = AgentSettings.logicalCorners(quad, whiteBottom);
-            BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
-            AgentSettings.setScreenCorners(ctx, quad, w, h);
+            BoardDetector.Signature sig = BoardDetector.frameSignature(canon, logical);
+            AgentSettings.setScreenCorners(ctx, quad, cw, ch);
             AgentSettings.setWhiteBottom(ctx, whiteBottom);
             AgentSettings.setInitialFen(ctx, fen);
             synchronized (c.lock) {
                 c.whiteBottom = whiteBottom;
-                c.lastOcc = occ;
+                c.lastOcc = m.occ.clone();
                 c.lastSig = sig;
                 c.stableCandidate = null;
                 c.stableCount = 0;
@@ -430,10 +466,6 @@ public final class AgentController {
                 c.awaitingBoard = false;
             }
             c.autoCalRequest = false;
-            // Orientasi papan (atas/bawah) BUKAN sisi yang dimainkan agen.
-            // Sisi diambil dari konfigurasi eksplisit STB, atau dari giliran FEN
-            // saat kalibrasi; bukti final selalu warna bidak yang digerakkan
-            // agen (executePlay) / lawan (opponent_move).
             String s = c.pendingSide;
             c.pendingSide = null;
             if (!"w".equals(s) && !"b".equals(s)) {
@@ -442,7 +474,8 @@ public final class AgentController {
             c.agentSide = s;
             c.sendHello();
             status("Auto-kalibrasi OK (" + (whiteBottom ? "Putih bawah" : "Hitam bawah")
-                    + ", okupansi " + match + "/64)");
+                    + ", okupansi 64/64)");
+            emitDiagnostic("kalibrasi-OK", frame, w, h, quadNorm, fen, true);
             toast(ctx.getApplicationContext(), "Auto-kalibrasi OK ("
                     + (whiteBottom ? "Putih bawah" : "Hitam bawah") + ")");
             return true;
@@ -450,7 +483,168 @@ public final class AgentController {
             status("Auto-kalibrasi gagal: " + t.getMessage());
             toast(ctx.getApplicationContext(), "Auto-kalibrasi gagal: " + t.getMessage());
             return false;
+        } finally {
+            if (canon != frame) canon.release();
         }
+    }
+
+    /** Beda okupansi tepat per petak, dengan metrik mentah saat disertakan. */
+    private static String formatDiff(char[] obs, char[] exp, int max) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (int i = 0; i < 64 && n < max; i++) {
+            if (obs[i] != exp[i]) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append("abcdefgh".charAt(i % 8)).append(8 - i / 8)
+                        .append(':').append(obs[i]).append('/').append(exp[i]);
+                n++;
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : "none";
+    }
+
+    /** Kirim satu baris diagnostik tanpa memicu self-heal berulang di bridge. */
+    private static void diagLine(String s) {
+        if (s.length() > 700) s = s.substring(0, 700) + "...";
+        status("[DIAG] " + s);
+    }
+
+    /**
+     * Diagnostik lengkap satu paket (dipicu otomatis saat gagal / sukses, atau
+     * lewat perintah WS `diag` dari STB) agar seluruh sebab kesalahan terbukti
+     * dari angka, tanpa install ulang APK.
+     */
+    private static void emitDiagnostic(String tag, Mat frame, int w, int h,
+                                       float[] quadNorm, String fen, boolean force) {
+        AgentController c = instance;
+        if (c == null) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - c.lastDiagAt < 3000) return;
+        c.lastDiagAt = now;
+        try {
+            byte[] jpg = previewJpegBytes();
+            int[] canon = AgentSettings.canonicalSize(w, h);
+            int cw = canon == null ? w : canon[0], ch = canon == null ? h : canon[1];
+            String qn = quadNorm == null ? AgentSettings.normalizedQuadString(
+                    AgentSettings.screenCorners(c.app),
+                    AgentSettings.captureWidth(c.app), AgentSettings.captureHeight(c.app))
+                    : joinQuad(quadNorm);
+            diagLine(tag + " full=" + w + "x" + h + " canon=" + cw + "x" + ch
+                    + " preview=" + (ScreenCaptureService.lastFrame == null ? "null"
+                        : ScreenCaptureService.lastFrame.getWidth() + "x"
+                          + ScreenCaptureService.lastFrame.getHeight())
+                    + " captureFull=" + ScreenCaptureService.lastFrameFullW + "x"
+                    + ScreenCaptureService.lastFrameFullH
+                    + " jpg=" + (jpg == null ? 0 : jpg.length) + "B"
+                    + " source=" + ScreenCaptureService.captureSource()
+                    + " fen=" + fen + " whiteBottom=" + c.whiteBottom
+                    + " quadNorm=" + qn);
+            ChessRules ref = ChessRules.fromFen(fen);
+            char[] exp = BoardDetector.expectedOccupancy(ref);
+
+            // Pipeline 1: byte JPEG persis yang di-upload ke STB (last_frame.jpg).
+            if (jpg != null && quadNorm != null) {
+                android.graphics.Bitmap dec = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.length);
+                if (dec != null) {
+                    Mat jm = bitmapToRgba(dec);
+                    try {
+                        diagPipeline("STB-jpeg-exact", tag, jm, quadNorm, exp);
+                    } finally { jm.release(); dec.recycle(); }
+                }
+            }
+            // Pipeline 2: frame kanonik (sama dengan yang dipakai processFrame).
+            Mat cm = canonicalMat(frame, w, h);
+            if (cm != null && quadNorm != null) {
+                try {
+                    diagPipeline("canon-resize", tag, cm, quadNorm, exp);
+                    // Pipeline 3: jalur lama frame penuh (pembanding akar masalah).
+                    if (w != cw || h != ch) diagPipeline("legacy-full", tag, frame, quadNorm, exp);
+                } finally {
+                    if (cm != frame) cm.release();
+                }
+            }
+        } catch (Throwable t) {
+            diagLine(tag + " error=" + t.getMessage());
+        }
+    }
+
+    private static int matchOcc(char[] obs, char[] exp) {
+        int n = 0;
+        for (int i = 0; i < 64; i++) if (obs[i] == exp[i]) n++;
+        return n;
+    }
+
+    private static String formatDiffWithMetrics(BoardDetector.OccMetrics m, char[] exp, int max) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (int i = 0; i < 64 && n < max; i++) {
+            if (m.occ[i] != exp[i]) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append("abcdefgh".charAt(i % 8)).append(8 - i / 8)
+                        .append(':').append(m.occ[i]).append('/').append(exp[i])
+                        .append("(d=").append(String.format(java.util.Locale.US, "%.3f", m.dark[i]))
+                        .append(",b=").append(String.format(java.util.Locale.US, "%.3f", m.bright[i]))
+                        .append(",bg=").append((int) m.bg[i]).append(')');
+                n++;
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : "none";
+    }
+
+    private static void diagPipeline(String name, String tag, Mat im,
+                                     float[] quadNorm, char[] exp) {
+        float[] q = AgentSettings.scaleNormalizedQuad(quadNorm, im.width(), im.height());
+        if (q == null) return;
+        BoardDetector.OccMetrics mW =
+                BoardDetector.occupancyMetrics(im, AgentSettings.logicalCorners(q, true));
+        BoardDetector.OccMetrics mB =
+                BoardDetector.occupancyMetrics(im, AgentSettings.logicalCorners(q, false));
+        int sW = matchOcc(mW.occ, exp), sB = matchOcc(mB.occ, exp);
+        boolean whiteBottom = sW > sB;
+        BoardDetector.OccMetrics m = whiteBottom ? mW : mB;
+        diagLine(tag + " " + name + " " + im.width() + "x" + im.height()
+                + " Wbawah=" + sW + "/64 Bbawah=" + sB + "/64 best=" + Math.max(sW, sB)
+                + "/64 orient=" + (whiteBottom ? "W" : "B")
+                + " diff=" + formatDiffWithMetrics(m, exp, 8));
+    }
+
+    private static String joinQuad(float[] q) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < q.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(String.format(java.util.Locale.US, "%.6f", q[i]));
+        }
+        return sb.toString();
+    }
+
+    /** Byte JPEG q72 yang SAMA PERSIS dengan yang di-upload ke STB (POST /frame). */
+    private static byte[] previewJpegBytes() {
+        android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+        if (bmp == null) return null;
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, bos);
+            byte[] jpg = bos.toByteArray();
+            bos.close();
+            return jpg;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Frame kanonik identik dengan yang dikirim ke STB (preview JPEG q72),
+     * di-decode ulang agar piksel yang diklasifikasikan APK = piksel yang
+     * diklasifikasikan STB (cv2.imread pada last_frame.jpg).
+     */
+    private static Mat previewMatForCalibration() {
+        byte[] jpg = previewJpegBytes();
+        if (jpg == null) return null;
+        android.graphics.Bitmap dec = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.length);
+        if (dec == null) return null;
+        Mat m = bitmapToRgba(dec);
+        dec.recycle();
+        return m;
     }
 
     public static String currentFen() {
@@ -597,6 +791,22 @@ public final class AgentController {
                     else status("Snapshot: belum ada frame");
                     break;
                 }
+                case "diag": {
+                    Mat m = previewMatForCalibration();
+                    try {
+                        emitDiagnostic("permintaan-STB", m,
+                                m == null ? 0 : m.width(), m == null ? 0 : m.height(),
+                                pendingQuad != null ? pendingQuad : AgentSettings.parseNormalizedQuad(
+                                        AgentSettings.normalizedQuadString(
+                                                AgentSettings.screenCorners(app),
+                                                AgentSettings.captureWidth(app),
+                                                AgentSettings.captureHeight(app))),
+                                pendingFen != null ? pendingFen : currentFen(), true);
+                    } finally {
+                        if (m != null) m.release();
+                    }
+                    break;
+                }
                 default:
                     status("Perintah tak dikenal: " + type);
             }
@@ -682,7 +892,20 @@ public final class AgentController {
         return cands.size() == 1 ? cands.get(0) : null;
     }
 
+    /** Semua klasifikasi berjalan di ruang kanonik STB (max edge 900 px). */
     private void processFrame(Mat rgba, int w, int h) {
+        Mat frame = canonicalMat(rgba, w, h);
+        if (frame == null) return;
+        try {
+            processCanonicalFrame(frame);
+        } finally {
+            if (frame != rgba) frame.release();
+        }
+    }
+
+    private void processCanonicalFrame(Mat frame) {
+        Mat rgba = frame;
+        int w = frame.width(), h = frame.height();
         // Kalibrasi HANYA dari quad otoritatif STB, tanpa deteksi sudut lokal.
         // Gagal (frame transien) → coba lagi tiap 1,5 dtk sampai bukti 64/64.
         if (autoCalRequest && !autoCalBusy && pendingQuad != null) {
@@ -701,16 +924,12 @@ public final class AgentController {
         }
         float[] screen = AgentSettings.screenCorners(app);
         if (screen == null || screen.length != 8) return;
+        int cw = AgentSettings.captureWidth(app), ch = AgentSettings.captureHeight(app);
+        // Quad tersimpan harus dalam ruang kanonik yang sama; bila tidak, tunggu
+        // calibrate dari STB (tidak pernah menebak/skalakan kalibrasi basi).
+        if (cw != w || ch != h) return;
 
         float[] logical = AgentSettings.logicalCorners(screen, whiteBottom);
-        int cw = AgentSettings.captureWidth(app), ch = AgentSettings.captureHeight(app);
-        if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
-            for (int i = 0; i < 8; i += 2) {
-                logical[i] = logical[i] * w / cw;
-                logical[i + 1] = logical[i + 1] * h / ch;
-            }
-        }
-
         BoardDetector.Signature sig = BoardDetector.frameSignature(rgba, logical);
         char[] occ = BoardDetector.occupancy(rgba, logical);
         synchronized (lock) {

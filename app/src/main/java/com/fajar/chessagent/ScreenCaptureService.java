@@ -211,6 +211,12 @@ public final class ScreenCaptureService extends Service {
         return useAccessibilityCapture || !mediaProjectionFrames || (age >= 0 && age > 2500);
     }
 
+    /** Sumber frame aktif untuk diagnostik deterministik. */
+    public static String captureSource() {
+        if (useAccessibilityCapture) return "a11y";
+        return mediaProjectionFrames ? "mediaProjection" : "none";
+    }
+
     public static void resetCaptureSource() {
         useAccessibilityCapture = false;
         a11ySourceReported = false;

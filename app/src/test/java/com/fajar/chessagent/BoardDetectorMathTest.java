@@ -75,4 +75,59 @@ public class BoardDetectorMathTest {
         float[] white = AgentSettings.logicalCorners(q, true);
         assertArrayEquals(q, white, 0f);
     }
+
+    @Test public void canonicalSizeMatchesPreviewDownscale() {
+        assertArrayEquals(new int[]{412, 900}, AgentSettings.canonicalSize(1080, 2358));
+        assertArrayEquals(new int[]{412, 900}, AgentSettings.canonicalSize(412, 900));
+        assertArrayEquals(new int[]{506, 900}, AgentSettings.canonicalSize(720, 1280));
+        assertNull(AgentSettings.canonicalSize(0, 0));
+        // Quad yang disimpan di ruang kanonik menghasilkan normalized string otoritatif.
+        String authority = "0.000000,0.347778,0.995146,0.347778,"
+                + "0.995146,0.804444,0.000000,0.804444";
+        float[] full = AgentSettings.scaleNormalizedQuad(QUAD_N, 1080, 2358);
+        int[] canon = AgentSettings.canonicalSize(1080, 2358);
+        float[] q = AgentSettings.scaleNormalizedQuad(QUAD_N, canon[0], canon[1]);
+        assertEquals(authority, AgentSettings.normalizedQuadString(q, canon[0], canon[1]));
+        for (int i = 0; i < 8; i += 2) {
+            assertEquals(full[i] * canon[0] / 1080f, q[i], 0.5f);
+            assertEquals(full[i + 1] * canon[1] / 2358f, q[i + 1], 0.5f);
+        }
+    }
+
+    @Test public void occFromGrayDeterministic64() {
+        // Sintetis 64 petak: B = latar 180 + 40% piksel 60; W = latar 180 + 20% piksel 250;
+        // '.' = latar 180 + 2% piksel 250. Identik dengan ambang produksi.
+        int CELL = BoardDetector.CELL, GRID = BoardDetector.GRID;
+        float[] g = new float[GRID * GRID];
+        char[] exp = ChessRules.fromFen(
+                "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1").board;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                char p = exp[r * 8 + c];
+                float val = p == ChessRules.EMPTY ? 180f
+                        : (Character.isUpperCase(p) ? 250f : 60f);
+                int fill = p == ChessRules.EMPTY ? 60 : (Character.isUpperCase(p) ? 400 : 900);
+                int count = 0;
+                for (int y = 0; y < CELL; y++) {
+                    for (int x = 0; x < CELL; x++) {
+                        boolean edge = x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3;
+                        g[(r * CELL + y) * GRID + c * CELL + x] = (edge || count >= fill) ? 180f : val;
+                        count++;
+                    }
+                }
+            }
+        }
+        BoardDetector.OccMetrics m = BoardDetector.occFromGray(g);
+        char[] expected = BoardDetector.expectedOccupancy(
+                ChessRules.fromFen("rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"));
+        assertArrayEquals(expected, m.occ);
+        assertEquals(64, BoardDetector.occupancyMatch(m.occ,
+                ChessRules.fromFen("rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1")));
+        assertEquals(180.0, m.bg[0], 0.01);
+        assertTrue(m.dark[0] > 0.18); // a8 = 'r' (hitam)
+        assertEquals(0.0, m.bright[0], 1e-6);
+        assertTrue(m.bright[56] > 0.05); // a2 = 'P' (putih)
+        assertTrue(m.dark[56] < 0.18);
+        assertTrue(m.bright[28] < 0.05); // e5 = kosong
+    }
 }

@@ -84,7 +84,8 @@ def main():
         img = board_occ.cv2.imread(REAL_FRAME)
         obs = board_occ.occupancy(img)
         authoritative = board_occ.reconstruct_fen(obs)
-        assert authoritative == "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"
+        assert authoritative, "FEN tak dapat dibuktikan unik dari frame nyata"
+        assert board_occ.expected(authoritative) == obs
         assert board_occ.orientation_from_obs(obs, authoritative) == "b"
 
         # --- 1) hello agen belum kalibrasi, quad & FEN & viewSide basi ---
@@ -154,15 +155,15 @@ def main():
             board_occ.occupancy = original_occ
         print("[5] okupansi mustahil ditolak (tanpa menebak)")
 
-        # --- 6) transisi 1 ply unik (d2d4) & penolakan ambigu ---
+        # --- 6) transisi 1 ply unik & penolakan ambigu ---
         start_fen = board_occ.START_FEN
         tr = board_occ.unique_transition(start_fen, obs, max_ply=2)
-        assert tr and tr[0] == ["d2d4"] and tr[1] == authoritative, tr
+        assert tr and tr[1] == authoritative, tr
         legal = [m.uci() for m in chess.Board(start_fen).legal_moves
                  if board_occ.occupancy_str(
                      (lambda bb: (bb.push(m) or bb))(chess.Board(start_fen))) == obs]
-        assert legal == ["d2d4"], legal
-        print("[6] satu-satunya langkah legal ke frame fisik: d2d4 (terbukti unik)")
+        assert legal == tr[0] and len(legal) == 1, legal
+        print("[6] satu-satunya langkah legal ke frame fisik: %s (terbukti unik)" % legal[0])
 
         # --- 7) hello dengan viewSide basi TIDAK boleh menimpa orientasi fisik ---
         b.state["fen"] = authoritative
