@@ -92,11 +92,14 @@ public final class AgentController {
         } catch (Throwable ignored) { } finally { rgba.release(); }
     }
 
-    /** Kirim identitas lengkap ke STB: FEN, sisi agen, dan orientasi papan (warna di bawah). */
+    /** Kirim identitas lengkap ke STB: FEN, sisi agen, orientasi & quad tersimpan. */
     private void sendHello() {
         send("hello", "fen", currentFen(), "side", agentSide,
                 "viewSide", whiteBottom ? "w" : "b",
-                "calibrated", String.valueOf(AgentSettings.hasCalibration(app)));
+                "calibrated", String.valueOf(AgentSettings.hasCalibration(app)),
+                "quad", AgentSettings.normalizedQuadString(
+                        AgentSettings.screenCorners(app),
+                        AgentSettings.captureWidth(app), AgentSettings.captureHeight(app)));
     }
 
     /** Perbarui sisi agen dari bukti nyata (warna bidak yang digerakkan / dilawan). */

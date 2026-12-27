@@ -95,6 +95,18 @@ public final class AgentSettings {
         return q;
     }
 
+    /** Format quad layar ke string ter-normalisasi [0..1] untuk dilaporkan ke STB. */
+    public static String normalizedQuadString(float[] screen, int cw, int ch) {
+        if (screen == null || screen.length != 8 || cw <= 0 || ch <= 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 8; i += 2) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(String.format(java.util.Locale.US, "%.6f,%.6f",
+                    screen[i] / cw, screen[i + 1] / ch));
+        }
+        return sb.toString();
+    }
+
     /** Parse quad ter-normalisasi [0..1] dari STB; null bila invalid. Murni matematika. */
     public static float[] parseNormalizedQuad(String s) {
         if (s == null || s.isEmpty()) return null;

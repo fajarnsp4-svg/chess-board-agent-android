@@ -44,6 +44,18 @@ public class BoardDetectorMathTest {
         assertNull(AgentSettings.scaleNormalizedQuad(null, 412, 900));
     }
 
+    @Test public void normalizedQuadStringMatchesBridgeAutority() {
+        float[] preview = {0, 313, 410, 313, 410, 724, 0, 724};
+        assertEquals("0.000000,0.347778,0.995146,0.347778,"
+                + "0.995146,0.804444,0.000000,0.804444",
+                AgentSettings.normalizedQuadString(preview, 412, 900));
+        // Quad lama yang meleset ~1% harus terdeteksi beda oleh bridge
+        float[] drifted = {0, 843, 1090, 843, 1090, 1934, 0, 1934};
+        assertNotEquals(AgentSettings.normalizedQuadString(preview, 412, 900),
+                AgentSettings.normalizedQuadString(drifted, 1080, 2358));
+        assertEquals("", AgentSettings.normalizedQuadString(null, 412, 900));
+    }
+
     @Test public void logicalCornersBlackBottom() {
         float[] q = AgentSettings.scaleNormalizedQuad(QUAD_N, 412, 900);
         float[] logical = AgentSettings.logicalCorners(q, false);

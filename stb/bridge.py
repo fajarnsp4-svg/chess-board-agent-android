@@ -49,6 +49,22 @@ def calibrate_msg(fen, side):
     return msg
 
 
+def quad_is_authoritative(raw):
+    """True bila quad agen (ter-normalisasi) sama dengan QUAD_N otoritatif STB."""
+    if isinstance(raw, str):
+        try:
+            raw = [float(x) for x in raw.split(",")]
+        except ValueError:
+            return False
+    if not isinstance(raw, (list, tuple)) or len(raw) != 8:
+        return False
+    try:
+        return all(abs(float(a) - float(b)) <= 0.001
+                   for a, b in zip(raw, board_geom.QUAD_N))
+    except (TypeError, ValueError):
+        return False
+
+
 def recv_exact(sock, n):
     buf = b""
     while len(buf) < n:
@@ -371,13 +387,15 @@ class Bridge:
                     and self.state["side"] != obj.get("side"):
                 send_text(sock, {"type": "side", "side": self.state["side"]})
                 print("[bridge] -> side saat hello:", self.state["side"], flush=True)
-            # Agen belum terkalibrasi → kirim quad otoritatif (bukan biarkan agen
-            # menebak sudut papan dari kontur/color periodicity).
+            # Agen belum terkalibrasi ATAU menyimpan quad lama/meleset dari versi
+            # sebelumnya → kirim quad otoritatif (satu sumber kebenaran geometri).
             cal = obj.get("calibrated")
             uncalibrated = cal is False or (isinstance(cal, str) and cal.lower() == "false")
-            if r != "engine" and uncalibrated and self.state.get("fen"):
+            stale_quad = not quad_is_authoritative(obj.get("quad", ""))
+            if r != "engine" and (uncalibrated or stale_quad) and self.state.get("fen"):
                 send_text(sock, calibrate_msg(self.state["fen"], self.state.get("side")))
-                print("[bridge] -> calibrate (quad otoritatif) saat hello", flush=True)
+                print("[bridge] -> calibrate (quad otoritatif) saat hello: %s"
+                      % ("belum kalibrasi" if uncalibrated else "quad lama diganti"), flush=True)
             side = self.state.get("side")
             if obj.get("fen") and side in ("w", "b"):
                 print("[bridge] agen sebagai", "putih" if side == "w" else "hitam",
