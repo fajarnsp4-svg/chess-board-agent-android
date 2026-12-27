@@ -499,7 +499,7 @@ public final class BoardDetector {
         Mat integral = new Mat(), mean = new Mat(), blocks = new Mat(), corr = new Mat();
         float bestS = 0, bestX = 0, bestY = 0, bestCoarse = 0;
         try {
-            Core.integral(gray, integral, CvType.CV_64F);
+            Imgproc.integral(gray, integral, CvType.CV_64F);
             int sMin = Math.max(14, bw / 14);
             int sMax = Math.min(bw / 4, bh / 4);
             for (int s = sMin; s <= sMax; s++) {
@@ -513,10 +513,10 @@ public final class BoardDetector {
                         blocks.put(j, i, mean.get(s / 2 + i * s, s / 2 + j * s));
                     }
                 }
-                Core.matchTemplate(blocks, kernel, corr, Core.TM_CCORR);
-                double mn = 0, mx = 0;
-                org.opencv.core.Point mnLoc = new org.opencv.core.Point(), mxLoc = new org.opencv.core.Point();
-                Core.minMaxLoc(corr, mn, mx, mnLoc, mxLoc);
+                Imgproc.matchTemplate(blocks, kernel, corr, Imgproc.TM_CCORR);
+                Core.MinMaxLocResult mm = Core.minMaxLoc(corr);
+                double mn = mm.minVal, mx = mm.maxVal;
+                org.opencv.core.Point mnLoc = mm.minLoc, mxLoc = mm.maxLoc;
                 boolean pos = Math.abs(mx) >= Math.abs(mn);
                 double val = pos ? mx : mn;
                 double score = Math.abs(val) * (0.85 + 0.15 * (double) s / sMax);
