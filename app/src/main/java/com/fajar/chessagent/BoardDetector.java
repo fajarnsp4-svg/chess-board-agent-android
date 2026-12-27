@@ -492,18 +492,22 @@ public final class BoardDetector {
             Core.split(hsv, hsvCh);
             Core.split(rgb, rgbCh);
             try {
-                Mat warmHue = new Mat();
-                Core.bitwise_or(Core.compare(hsvCh.get(0), new Scalar(28), Core.CMP_LT),
-                        Core.compare(hsvCh.get(0), new Scalar(170), Core.CMP_GT), warmHue);
-                Mat m = new Mat();
-                Core.bitwise_and(warmHue, Core.compare(hsvCh.get(1), new Scalar(45), Core.CMP_GE), m);
-                Core.bitwise_and(m, Core.compare(hsvCh.get(2), new Scalar(75), Core.CMP_GE), m);
-                Mat rb = new Mat();
+                Mat lt28 = new Mat(), gt170 = new Mat(), warmHue = new Mat();
+                Core.compare(hsvCh.get(0), new Scalar(28), lt28, Core.CMP_LT);
+                Core.compare(hsvCh.get(0), new Scalar(170), gt170, Core.CMP_GT);
+                Core.bitwise_or(lt28, gt170, warmHue);
+                Mat m = new Mat(), ge45 = new Mat(), ge75 = new Mat(), gt25 = new Mat(), rb = new Mat();
+                Core.compare(hsvCh.get(1), new Scalar(45), ge45, Core.CMP_GE);
+                Core.bitwise_and(warmHue, ge45, m);
+                Core.compare(hsvCh.get(2), new Scalar(75), ge75, Core.CMP_GE);
+                Core.bitwise_and(m, ge75, m);
                 Core.subtract(rgbCh.get(0), rgbCh.get(2), rb); // R - B
-                Core.bitwise_and(m, Core.compare(rb, new Scalar(25), Core.CMP_GT), m);
+                Core.compare(rb, new Scalar(25), gt25, Core.CMP_GT);
+                Core.bitwise_and(m, gt25, m);
                 Imgproc.morphologyEx(m, mask, Imgproc.MORPH_CLOSE,
                         Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(9, 9)));
                 m.release(); rb.release(); warmHue.release();
+                lt28.release(); gt170.release(); ge45.release(); ge75.release(); gt25.release();
             } finally {
                 for (Mat m : hsvCh) m.release();
                 for (Mat m : rgbCh) m.release();
@@ -557,8 +561,8 @@ public final class BoardDetector {
     private static float[] refineQuadWithGrid(Mat gray, float[] q, int bw, int bh) {
         Mat sx = new Mat(), sy = new Mat();
         try {
-            Imgproc.Sobel(gray, sx, CvType.CV_32F, 1, 0, new Size(3, 3));
-            Imgproc.Sobel(gray, sy, CvType.CV_32F, 0, 1, new Size(3, 3));
+            Imgproc.Sobel(gray, sx, CvType.CV_32F, 1, 0, 3);
+            Imgproc.Sobel(gray, sy, CvType.CV_32F, 0, 1, 3);
             double[] gx = new double[bw], gy = new double[bh];
             for (int y = 0; y < bh; y++) {
                 for (int x = 0; x < bw; x++) {
