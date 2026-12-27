@@ -363,10 +363,16 @@ public final class AgentController {
             toast(ctx.getApplicationContext(), "Auto-kalibrasi: papan tidak terdeteksi");
             return false;
         }
-        ChessRules ref = ChessRules.fromFen(fen);
-        // Selaraskan quad ke bukti okupansi eksak 64/64; findBoardCorners bisa
-        // meleset ~1% sehingga pita tepi 3 px terpotong dan skor turun ke ~41/64.
-        BoardDetector.Alignment al = BoardDetector.alignQuad(frame, approx, ref);
+        final BoardDetector.Alignment al;
+        try {
+            ChessRules ref = ChessRules.fromFen(fen);
+            // Selaraskan quad ke bukti okupansi eksak 64/64; findBoardCorners bisa
+            // meleset ~1% sehingga pita tepi 3 px terpotong dan skor turun ke ~41/64.
+            al = BoardDetector.alignQuad(frame, approx, ref);
+        } catch (Throwable t) {
+            status("Auto-kalibrasi gagal: " + t.getMessage());
+            return false;
+        }
         float[] quad = al.quad;
         StringBuilder qs = new StringBuilder();
         for (int i = 0; i < 8; i += 2) {

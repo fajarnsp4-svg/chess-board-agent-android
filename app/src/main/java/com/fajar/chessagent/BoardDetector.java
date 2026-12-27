@@ -262,7 +262,7 @@ public final class BoardDetector {
         int bestScore = -1, bestOx = 0, bestOy = 0, bestSize = GRID;
         boolean bestWb = true;
         try {
-            int[] sizes = {376, 380, 384, 388, 392, 396};
+            int[] sizes = {380, 384, 388, 392, 396, 400, 404, 408};
             for (int size : sizes) {
                 int lim = S - size;
                 for (int oy = 0; oy <= lim; oy += 4) {
