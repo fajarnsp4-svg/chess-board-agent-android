@@ -22,8 +22,6 @@ import org.opencv.core.Mat;
  *   STB -> HP : play / resync / calibrate
  */
 public final class AgentController {
-    private static final float MIN_CONFIDENCE = 0.55f;
-
     public interface StatusListener {
         void onStatus(String message);
     }
@@ -45,8 +43,8 @@ public final class AgentController {
     private volatile String stbUrl;
     private volatile boolean whiteBottom = true;
     private volatile String agentSide = "b"; // sisi yang dimainkan pengguna/agen (bisa w atau b)
-    private volatile BoardDetector.Prototypes protos;
     private volatile BoardDetector.Signature lastSig; // baseline visual untuk deteksi perubahan langkah
+    private volatile char[] lastOcc; // okupansi ('.'/'W'/'B') pada baseline
     private volatile BoardDetector.Signature prevSig; // frame sebelumnya (deteksi animasi)
     private volatile String stableCandidate = null;
     private volatile int stableCount = 0;
@@ -88,6 +86,7 @@ public final class AgentController {
                 }
             }
             lastSig = BoardDetector.frameSignature(rgba, logical);
+            lastOcc = BoardDetector.occupancy(rgba, logical);
             prevSig = null;
             stableCandidate = null;
             stableCount = 0;
@@ -181,18 +180,24 @@ public final class AgentController {
             }
         }
         try {
-            BoardDetector.Prototypes p = BoardDetector.learn(frame, logical, fen);
+            ChessRules ref = ChessRules.fromFen(fen);
+            char[] occ = BoardDetector.occupancy(frame, logical);
+            int match = BoardDetector.occupancyMatch(occ, ref);
+            if (match < 56) {
+                status("Kalibrasi ditolak: okupansi papan vs FEN hanya " + match + "/64");
+                return false;
+            }
             BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
             synchronized (c.lock) {
-                c.protos = p;
+                c.lastOcc = occ;
                 c.lastSig = sig;
                 c.stableCandidate = null;
                 c.stableCount = 0;
-                c.state = ChessRules.fromFen(fen);
+                c.state = ref;
                 c.awaitingBoard = false;
             }
             c.sendHello();
-            status("Kalibrasi OK (" + fen + ")");
+            status("Kalibrasi OK (okupansi " + match + "/64, " + fen + ")");
             return true;
         } catch (Throwable t) {
             status("Kalibrasi gagal: " + t.getMessage());
@@ -367,36 +372,37 @@ public final class AgentController {
         try {
             float[] logicalW = AgentSettings.logicalCorners(quad, true);
             float[] logicalB = AgentSettings.logicalCorners(quad, false);
-            BoardDetector.Prototypes pW = BoardDetector.learn(frame, logicalW, fen);
-            BoardDetector.Prototypes pB = BoardDetector.learn(frame, logicalB, fen);
-            // Kualitas leave-one-out invarian terhadap rotasi 180°, jadi tidak bisa
-            // menentukan orientasi. Pakai terangnya bidak di 2 baris atas vs bawah.
-            double[] bright = new double[2];
-            boolean wb = BoardDetector.detectWhiteBottom(frame, quad, bright);
-            BoardDetector.Prototypes best = wb ? pW : pB;
-            status("Orientasi warna: atas=" + String.format("%.3f", bright[0])
-                    + " bawah=" + String.format("%.3f", bright[1])
-                    + " → " + (wb ? "Putih bawah" : "Hitam bawah"));
-            // Deteksi perubahan langkah tidak bergantung template, jadi FEN yang sedikit
-            // berbeda (mis. STB belum sinkron satu langkah) tetap boleh dikalibrasi.
-            if (best.quality > 0.25f) {
-                status("Auto-kalibrasi: FEN tidak cocok dengan papan (q=" + String.format("%.3f", best.quality)
-                        + "); cek FEN / kalibrasi manual");
-                toast(ctx.getApplicationContext(), "Auto-kalibrasi: FEN tidak cocok (q="
-                        + String.format("%.3f", best.quality) + ")");
+            // Okupansi warna ('.'/'W'/'B') membedakan rotasi 180° secara langsung:
+            // Putih/Hitam berada di baris lawan, jadi skor kedua orientasi tak simetris.
+            ChessRules ref = ChessRules.fromFen(fen);
+            char[] occW = BoardDetector.occupancy(frame, logicalW);
+            char[] occB = BoardDetector.occupancy(frame, logicalB);
+            int scoreW = BoardDetector.occupancyMatch(occW, ref);
+            int scoreB = BoardDetector.occupancyMatch(occB, ref);
+            boolean wb = scoreW >= scoreB;
+            int match = Math.max(scoreW, scoreB);
+            status("Orientasi dari okupansi 64 petak: Putih bawah=" + scoreW
+                    + "/64, Hitam bawah=" + scoreB + "/64 → "
+                    + (wb ? "Putih bawah" : "Hitam bawah"));
+            if (match < 56) {
+                status("Auto-kalibrasi: FEN tidak cocok dengan papan (okupansi "
+                        + match + "/64); cek FEN / kalibrasi manual");
+                toast(ctx.getApplicationContext(), "Auto-kalibrasi: FEN tidak cocok ("
+                        + match + "/64)");
                 return false;
             }
+            char[] occ = wb ? occW : occB;
             BoardDetector.Signature sig = BoardDetector.frameSignature(frame, wb ? logicalW : logicalB);
             AgentSettings.setScreenCorners(ctx, quad, w, h);
             AgentSettings.setWhiteBottom(ctx, wb);
             AgentSettings.setInitialFen(ctx, fen);
             synchronized (c.lock) {
                 c.whiteBottom = wb;
-                c.protos = best;
+                c.lastOcc = occ;
                 c.lastSig = sig;
                 c.stableCandidate = null;
                 c.stableCount = 0;
-                c.state = ChessRules.fromFen(fen);
+                c.state = ref;
                 c.awaitingBoard = false;
             }
             c.autoCalRequest = false;
@@ -414,7 +420,7 @@ public final class AgentController {
             c.agentSide = s;
             c.sendHello();
             status("Auto-kalibrasi OK (" + (wb ? "Putih bawah" : "Hitam bawah")
-                    + ", q=" + String.format("%.3f", best.quality) + ")");
+                    + ", okupansi " + match + "/64)");
             toast(ctx.getApplicationContext(), "Auto-kalibrasi OK ("
                     + (wb ? "Putih bawah" : "Hitam bawah") + ")");
             return true;
@@ -626,14 +632,6 @@ public final class AgentController {
         return true;
     }
 
-    /**
-     * Ambang perubahan bidak pada signatureDiff. Terukur dari frame iQOO nyata:
-     * bidak yang benar-benar berpindah/muncul/hilang = 0,36–0,50;
-     * highlight langkah terakhir / skak / toast overlay = ≤0,29.
-     * Jadi 0,32 memisahkan perubahan bidak dari noise tanpa perlu prototipe rapuh.
-     */
-    private static final float PIECE_CHANGE = 0.32f;
-
     /** Minta FEN otoritatif dari STB bila papan tak bisa dijelaskan satu langkah legal. */
     private void requestAuthoritativeFen() {
         long now = System.currentTimeMillis();
@@ -643,49 +641,22 @@ public final class AgentController {
     }
 
     /**
-     * Arbiter deterministik: terima HANYA bila tepat satu langkah legal dari `base`
-     * menjelaskan seluruh perubahan bidak (≥PIECE_CHANGE) dan tak ada petak lain
-     * yang berubah kuat. Rokade/en-passant/promosi otomatis tercakup karena petak
-     * yang diharapkan berubah dihitung dari perbandingan papan sebelum/sesudah
-     * `apply(m)`. Tidak ada skor/tebakan: ambigu → null → minta FEN otoritatif.
+     * Arbiter deterministik berbasis okupansi 64 petak ('.'/'W'/'B'):
+     * terima HANYA bila tepat satu langkah legal dari `base` menghasilkan okupansi
+     * YANG SAMA PERSIS dengan frame (64/64). Rokade/en-passant/promosi otomatis
+     * tercakup lewat apply(m). Tidak ada ambang rapuh, skor, atau tebakan:
+     * ambigu/tak cocok → null → minta FEN otoritatif, baseline tidak diserap.
      */
-    private static ChessRules.Move uniqueMoveFromDiff(ChessRules base, float[] d) {
-        int strong = 0;
-        for (int sq = 0; sq < 64; sq++) if (d[sq] >= PIECE_CHANGE) strong++;
-        if (strong < 2) return null;
-        boolean[] expected = new boolean[64];
+    private static ChessRules.Move uniqueMoveFromOccupancy(ChessRules base, char[] obs) {
         java.util.List<ChessRules.Move> cands = new java.util.ArrayList<>();
         for (ChessRules.Move m : base.legalMoves()) {
             ChessRules nx = base.copy();
             nx.apply(m);
-            java.util.Arrays.fill(expected, false);
-            boolean ok = true;
-            for (int sq = 0; sq < 64; sq++) {
-                boolean changed = nx.board[sq] != base.board[sq];
-                expected[sq] = changed;
-                if (changed && d[sq] < PIECE_CHANGE) { ok = false; break; }
+            if (BoardDetector.occupancyEquals(BoardDetector.expectedOccupancy(nx), obs)) {
+                cands.add(m);
             }
-            if (!ok) continue;
-            for (int sq = 0; sq < 64; sq++) {
-                if (!expected[sq] && d[sq] >= PIECE_CHANGE) { ok = false; break; }
-            }
-            if (ok) cands.add(m);
         }
         return cands.size() == 1 ? cands.get(0) : null;
-    }
-
-    /** Apakah ada perubahan bidak di luar petak yang diharapkan dari langkah `m`? */
-    private static boolean hasExtraPieceChange(ChessRules base, ChessRules.Move m, float[] d) {
-        if (m == null) {
-            for (int sq = 0; sq < 64; sq++) if (d[sq] >= PIECE_CHANGE) return true;
-            return false;
-        }
-        ChessRules nx = base.copy();
-        nx.apply(m);
-        for (int sq = 0; sq < 64; sq++) {
-            if (nx.board[sq] == base.board[sq] && d[sq] >= PIECE_CHANGE) return true;
-        }
-        return false;
     }
 
     private void processFrame(Mat rgba, int w, int h) {
@@ -734,12 +705,14 @@ public final class AgentController {
         }
 
         BoardDetector.Signature sig = BoardDetector.frameSignature(rgba, logical);
+        char[] occ = BoardDetector.occupancy(rgba, logical);
         synchronized (lock) {
             BoardDetector.Signature base = lastSig;
             BoardDetector.Signature prev = prevSig;
             prevSig = sig;
             if (base == null || base.w != sig.w || base.h != sig.h) {
                 lastSig = sig;
+                lastOcc = occ;
                 return;
             }
             float[] motionArr = prev != null && prev.w == sig.w && prev.h == sig.h
@@ -748,9 +721,8 @@ public final class AgentController {
             for (float v : motionArr) motion = Math.max(motion, v);
 
             if (awaitingBoard) {
-                // Tunggu animasi berhenti, lalu verifikasi visual bahwa petak asal DAN
-                // tujuan benar-benar berubah. Jangan pernah mengklaim "played" hanya karena
-                // dispatchGesture mengembalikan true.
+                // Tunggu animasi berhenti, lalu verifikasi okupansi 64 petak:
+                // langkah kita + (bila sudah masuk) balasan lawan dalam frame yang sama.
                 if (motion < 0.02f) {
                     stableCount++;
                     int need = playRetryStage == 1 ? 8 : 4; // tap-tap punya jeda 260ms
@@ -763,43 +735,48 @@ public final class AgentController {
                         boolean placed = mv != null && chgMax >= 0.15f
                                 && chg[mv.from] > 0.12f && chg[mv.to] > 0.12f;
                         if (placed) {
-                            ChessRules before = state.copy();
-                            ChessRules after = before.copy();
+                            ChessRules after = state.copy();
                             after.apply(mv);
-                            awaitingBoard = false;
-                            pendingPlayMove = null;
-                            playRetryStage = 0;
-                            lastSig = sig;
-                            stableCandidate = null;
-                            stableCount = 0;
-                            // Balasan lawan bisa sudah ikut masuk ke frame verifikasi ini
-                            // (capture ~1 fps). `chg` dihitung dari baseline SEBELUM langkah
-                            // kita, jadi perubahan lawan ikut terlihat dan tidak terserap.
-                            // Terima HANYA bila tepat satu langkah legal menjelaskan semua
-                            // perubahan bidak; jika tidak, minta FEN otoritatif (tanpa menebak).
-                            ChessRules.Move om = uniqueMoveFromDiff(after, chg);
-                            if (om != null) {
-                                char mover = after.board[om.from];
-                                after.apply(om);
-                                synchronized (lock) { state = after; }
-                                if (mover != ChessRules.EMPTY)
-                                    setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
+                            char[] expAfter = BoardDetector.expectedOccupancy(after);
+                            boolean noReply = BoardDetector.occupancyEquals(occ, expAfter);
+                            ChessRules.Move om = noReply ? null
+                                    : uniqueMoveFromOccupancy(after, occ);
+                            if (noReply || om != null) {
+                                char mover = ChessRules.EMPTY;
+                                if (om != null) {
+                                    mover = after.board[om.from];
+                                    after.apply(om);
+                                }
+                                state = after;
+                                awaitingBoard = false;
+                                pendingPlayMove = null;
+                                playRetryStage = 0;
+                                lastSig = sig;
+                                lastOcc = occ;
+                                stableCandidate = null;
+                                stableCount = 0;
                                 send("played", "uci", mv.uci(), "fen", state.toFen(), "ok", "true");
                                 status("Papan sesuai: " + mv.uci().toUpperCase()
-                                        + " (gestur terverifikasi)");
-                                send("opponent_move", "uci", om.uci(), "fen",
-                                        state.toFen(), "confidence", "1.00");
-                                status("Terdeteksi langkah lawan: "
-                                        + om.uci().toUpperCase() + " (frame verifikasi, deterministik)");
-                            } else {
-                                synchronized (lock) { state = after; }
-                                send("played", "uci", mv.uci(), "fen", currentFen(), "ok", "true");
-                                status("Papan sesuai: " + mv.uci().toUpperCase()
-                                        + " (gestur terverifikasi)");
-                                if (hasExtraPieceChange(after, null, chg)) {
-                                    status("Ada perubahan bidak lain tak cocok satu langkah legal; minta FEN");
-                                    requestAuthoritativeFen();
+                                        + " (okupansi 64/64)");
+                                if (om != null) {
+                                    if (mover != ChessRules.EMPTY)
+                                        setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
+                                    send("opponent_move", "uci", om.uci(), "fen",
+                                            state.toFen(), "confidence", "1.00");
+                                    status("Terdeteksi langkah lawan: "
+                                            + om.uci().toUpperCase() + " (frame verifikasi, 64/64)");
                                 }
+                            } else {
+                                // 2 ply dalam satu frame tak bisa dijelaskan secara unik:
+                                // jangan serap baseline / jangan tebak; minta FEN otoritatif.
+                                awaitingBoard = false;
+                                pendingPlayMove = null;
+                                playRetryStage = 0;
+                                stableCandidate = null;
+                                stableCount = 0;
+                                status("Verifikasi tak cocok satu langkah/balasan legal (okupansi "
+                                        + BoardDetector.occupancyMatch(occ, after) + "/64) → minta FEN");
+                                requestAuthoritativeFen();
                             }
                             return;
                         }
@@ -816,6 +793,7 @@ public final class AgentController {
                         pendingPlayMove = null;
                         playRetryStage = 0;
                         lastSig = sig;
+                        lastOcc = occ;
                         stableCandidate = null;
                         stableCount = 0;
                         status("Gestur gagal mengubah papan; minta resync FEN dari STB");
@@ -826,24 +804,22 @@ public final class AgentController {
                 return;
             }
 
-            // Evaluasi deterministik terhadap baseline: hanya perubahan bidak
-            // (≥PIECE_CHANGE) yang dianggap langkah; highlight/toast ≤0,29 diabaikan.
-            float[] diff = BoardDetector.signatureDiff(base, sig);
-            float maxDiff = 0;
-            for (float v : diff) maxDiff = Math.max(maxDiff, v);
-            if (maxDiff < PIECE_CHANGE) {
-                // Tidak ada perubahan bidak: serap highlight/overlay ke baseline.
+            // Arbiter okupansi penuh 64 petak: cocokkan langsung dengan state otoritatif.
+            int match = BoardDetector.occupancyMatch(occ, state);
+            if (match == 64) {
+                // Papan sinkron; serap highlight/overlay ke baseline.
                 // Heartbeat get_fen menjaga sinkronisasi bila ada langkah terlewat.
                 if (System.currentTimeMillis() - lastFenCheckAt > 45000) {
                     requestAuthoritativeFen();
                 }
                 lastSig = sig;
+                lastOcc = occ;
                 stableCandidate = null;
                 stableCount = 0;
                 return;
             }
 
-            ChessRules.Move chosen = uniqueMoveFromDiff(state, diff);
+            ChessRules.Move chosen = uniqueMoveFromOccupancy(state, occ);
             if (chosen != null) {
                 String uci = chosen.uci();
                 if (uci.equals(stableCandidate)) stableCount++;
@@ -857,10 +833,11 @@ public final class AgentController {
                     if (mover != ChessRules.EMPTY)
                         setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
                     lastSig = sig;
+                    lastOcc = occ;
                     stableCandidate = null;
                     stableCount = 0;
                     status("Terdeteksi langkah lawan: " + chosen.uci().toUpperCase()
-                            + " (deterministik, 64 petak)");
+                            + " (okupansi deterministik, 64/64)");
                     send("opponent_move", "uci", chosen.uci(), "fen", currentFen(),
                             "confidence", "1.00");
                 }
@@ -873,8 +850,8 @@ public final class AgentController {
                 long now = System.currentTimeMillis();
                 if (now - lastStatusAt > 2500) {
                     lastStatusAt = now;
-                    status("Perubahan papan tak cocok tepat satu langkah legal (max="
-                            + String.format("%.2f", maxDiff) + ") → minta FEN otoritatif");
+                    status("Okupansi papan tak cocok satu langkah legal (cocok "
+                            + match + "/64) → minta FEN otoritatif");
                 }
                 requestAuthoritativeFen();
             }

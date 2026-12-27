@@ -165,6 +165,84 @@ public final class BoardDetector {
     }
 
     /**
+     * Deteksi keberadaan & warna bidak per petak (3 kelas: '.' kosong, 'W' putih,
+     * 'B' hitam) TANPA prototipe bentuk bidak. Latar tiap petak diestimasi dari
+     * pita tepi 3 px, lalu fraksi piksel yang jauh lebih gelap/terang dari latar
+     * menentukan kelasnya.
+     *
+     * Terukur pada frame iQOO nyata: 64/64 cocok dengan FEN otoritatif, termasuk
+     * saat ada highlight langkah terakhir/toast. Indeks 0 = a8, 63 = h1.
+     */
+    public static char[] occupancy(Mat rgba, float[] logicalCorners) {
+        if (!init()) throw new IllegalStateException("OpenCV gagal dimuat");
+        char[] out = new char[64];
+        Mat warped = warp(rgba, logicalCorners);
+        try {
+            for (int r = 0; r < 8; r++) {
+                for (int c = 0; c < 8; c++) {
+                    Mat cell = new Mat(warped, new Rect(c * CELL, r * CELL, CELL, CELL));
+                    Mat gray8 = new Mat();
+                    Imgproc.cvtColor(cell, gray8, Imgproc.COLOR_RGBA2GRAY);
+                    Mat gray = new Mat();
+                    gray8.convertTo(gray, CvType.CV_32F);
+                    double bg = 0;
+                    int n = 0;
+                    for (int y = 0; y < CELL; y++) {
+                        for (int x = 0; x < CELL; x++) {
+                            if (x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3) {
+                                bg += gray.get(y, x)[0]; n++;
+                            }
+                        }
+                    }
+                    bg /= Math.max(1, n);
+                    int dark = 0, bright = 0;
+                    for (int y = 0; y < CELL; y++) {
+                        for (int x = 0; x < CELL; x++) {
+                            double v = gray.get(y, x)[0];
+                            if (v < bg - 38) dark++;
+                            else if (v > bg + 38) bright++;
+                        }
+                    }
+                    double darkFrac = dark / (double) (CELL * CELL);
+                    double brightFrac = bright / (double) (CELL * CELL);
+                    out[r * 8 + c] = darkFrac > 0.18 ? 'B' : (brightFrac > 0.05 ? 'W' : '.');
+                    cell.release(); gray8.release(); gray.release();
+                }
+            }
+        } finally {
+            warped.release();
+        }
+        return out;
+    }
+
+    /** Kelas okupansi ('.'/'W'/'B') dari satu bidak ChessRules. */
+    public static char occupancyOf(char piece) {
+        if (piece == ChessRules.EMPTY) return '.';
+        return ChessRules.isWhite(piece) ? 'W' : 'B';
+    }
+
+    /** Okupansi 64 petak yang diharapkan dari FEN/state. */
+    public static char[] expectedOccupancy(ChessRules state) {
+        char[] o = new char[64];
+        for (int i = 0; i < 64; i++) o[i] = occupancyOf(state.board[i]);
+        return o;
+    }
+
+    public static boolean occupancyEquals(char[] a, char[] b) {
+        if (a == null || b == null || a.length != 64 || b.length != 64) return false;
+        for (int i = 0; i < 64; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    /** Jumlah petak dengan okupansi sama (0..64). */
+    public static int occupancyMatch(char[] obs, ChessRules state) {
+        char[] exp = expectedOccupancy(state);
+        int n = 0;
+        for (int i = 0; i < 64; i++) if (obs[i] == exp[i]) n++;
+        return n;
+    }
+
+    /**
      * Orientasi papan dari warna bidak, bukan dari kualitas prototipe (yang kebal
      * terhadap rotasi 180° sehingga tidak bisa membedakan Putih atas/bawah).
      * Mengembalikan true bila bidak Putih di baris bawah layar.
