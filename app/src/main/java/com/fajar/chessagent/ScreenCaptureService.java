@@ -14,6 +14,7 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -63,9 +64,13 @@ public final class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
         try {
-            // Sama seperti referensi yang terbukti di iQOO: targetSdk 33 + FGS biasa
-            // (tanpa FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION yang memicu pembatasan Android 14).
-            startForeground(1001, notification());
+            // OriginOS/Android 14 tetap mewajibkan tipe FGS mediaProjection meski targetSdk 33.
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1001, notification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(1001, notification());
+            }
             if (!BoardDetector.init()) {
                 AgentController.status("OpenCV gagal dimuat");
                 stopSelf();
@@ -158,27 +163,38 @@ public final class ScreenCaptureService extends Service {
             a11ySourceReported = true;
             AgentController.status("Sumber frame: Accessibility.takeScreenshot (" + w + "x" + h + ")");
         }
-        Bitmap argb = bmp.hasAlpha() || bmp.getConfig() != Bitmap.Config.ARGB_8888
-                ? bmp.copy(Bitmap.Config.ARGB_8888, false) : bmp;
-        int[] px = new int[w * h];
-        argb.getPixels(px, 0, w, 0, 0, w, h);
-        byte[] rgba = new byte[w * h * 4];
-        for (int i = 0; i < px.length; i++) {
-            int p = px[i];
-            rgba[i * 4]     = (byte) ((p >> 16) & 0xff);
-            rgba[i * 4 + 1] = (byte) ((p >> 8) & 0xff);
-            rgba[i * 4 + 2] = (byte) (p & 0xff);
-            rgba[i * 4 + 3] = (byte) ((p >> 24) & 0xff);
-        }
-        Mat mat = new Mat(h, w, CvType.CV_8UC4);
-        mat.put(0, 0, rgba);
         try {
-            AgentController.onFrame(mat, w, h);
-            updatePreview(mat, w, h);
+            // Bitmap dari HardwareBuffer bisa punya layout/step tak biasa: selalu salin
+            // ke ARGB_8888 CPU sebelum membaca piksel.
+            Bitmap argb = bmp.getConfig() == Bitmap.Config.ARGB_8888 && !bmp.isHardware()
+                    ? bmp : bmp.copy(Bitmap.Config.ARGB_8888, false);
+            if (argb == null || argb.getWidth() != w || argb.getHeight() != h) {
+                AgentController.status("Frame aksesibilitas error: salinan bitmap gagal");
+                return;
+            }
+            int[] px = new int[w * h];
+            argb.getPixels(px, 0, w, 0, 0, w, h);
+            byte[] rgba = new byte[w * h * 4];
+            for (int i = 0; i < px.length; i++) {
+                int p = px[i];
+                rgba[i * 4]     = (byte) ((p >> 16) & 0xff);
+                rgba[i * 4 + 1] = (byte) ((p >> 8) & 0xff);
+                rgba[i * 4 + 2] = (byte) (p & 0xff);
+                rgba[i * 4 + 3] = (byte) ((p >> 24) & 0xff);
+            }
+            Mat mat = new Mat(h, w, CvType.CV_8UC4);
+            try {
+                mat.put(0, 0, rgba);
+                AgentController.onFrame(mat, w, h);
+                updatePreview(mat, w, h);
+            } finally {
+                mat.release();
+            }
         } catch (Throwable t) {
-            AgentController.status("Frame aksesibilitas error: " + t.getMessage());
-        } finally {
-            mat.release();
+            StackTraceElement[] st = t.getStackTrace();
+            String where = st.length > 0 ? st[0].toString() : "?";
+            AgentController.status("Frame aksesibilitas error: "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage() + " @ " + where);
         }
     }
 
