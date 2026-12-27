@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.44";
+    public static final String APP_VERSION = "1.0.45";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -667,7 +667,7 @@ public final class AgentController {
                     if (!running) { webSocket.close(1000, "stop"); return; }
                     status("Terhubung ke STB " + stbUrl);
                     sendHello();
-                    sendRaw("{\"type\":\"get_fen\"}");
+                    send("get_fen", "fen", currentFen());
                 }
 
                 @Override
@@ -734,7 +734,11 @@ public final class AgentController {
                         pendingSide = rs;
                         setAgentSide(rs);
                     }
-                    if (!fen.isEmpty()) {
+                    // Balasan "fen" atas get_fen bisa tiba TERLAMBAT (setelah
+                    // resync/played/opponent_move lebih baru) dan menimpa state
+                    // dengan FEN basi → loop mengulang langkah lama. Hanya
+                    // "resync" yang otoritatif mengganti state.
+                    if (!fen.isEmpty() && type.equals("resync")) {
                         try {
                             ChessRules.fromFen(fen); // validasi
                             pendingFen = fen;
@@ -743,15 +747,14 @@ public final class AgentController {
                                 if (state.toFen().equals(fen)) {
                                     // FEN sama: cukup segarkan baseline agar noise lama
                                     // tidak memicu desync berulang setelah bridge restart.
-                                    if (type.equals("resync")) refreshBaseline();
+                                    refreshBaseline();
                                 } else {
                                     state = ChessRules.fromFen(fen);
                                     awaitingBoard = false;
                                     pendingPlayMove = null;
                                     playRetryStage = 0;
                                     refreshBaseline();
-                                    if (type.equals("resync"))
-                                        status("Resync FEN dari STB: " + fen);
+                                    status("Resync FEN dari STB: " + fen);
                                 }
                             }
                         } catch (Exception ignored) { }
@@ -872,7 +875,7 @@ public final class AgentController {
     /** Minta FEN otoritatif dari STB bila papan tak bisa dijelaskan satu langkah legal. */
     private void requestAuthoritativeFen() {
         long now = System.currentTimeMillis();
-        if (now - lastFenCheckAt < 2000) return;
+        if (now - lastFenCheckAt < 8000) return;
         lastFenCheckAt = now;
         sendRaw("{\"type\":\"get_fen\"}");
     }
@@ -961,10 +964,10 @@ public final class AgentController {
                 // langkah kita + (bila sudah masuk) balasan lawan dalam frame yang sama.
                 if (motion < 0.02f) {
                     stableCount++;
-                    // Accessibility.takeScreenshot dibatasi ~1/detik; 8 frame = 8,8 dtk
-                    // dead delay. 2 frame (atau 3 untuk MediaProjection 250ms)
-                    // cukup untuk memastikan animasi berhenti.
-                    int need = ScreenCaptureService.useAccessibilityCapture ? 2 : 3;
+                    // v1.0.43 memangkas ini ke 2/3 frame → verifikasi sebelum
+                    // animasi selesai → frame 55–60/64 → badai get_fen/resync/
+                    // calibrate/retry (terukur: 0 storm di 1.0.42 vs 5–9 di 1.0.43).
+                    int need = playRetryStage == 1 ? 8 : 4;
                     if (stableCount >= need) {
                         ChessRules.Move mv = pendingPlayMove;
                         float[] chg = BoardDetector.signatureDiff(base, sig);
@@ -1063,9 +1066,9 @@ public final class AgentController {
                 String uci = chosen.uci();
                 if (uci.equals(stableCandidate)) stableCount++;
                 else { stableCandidate = uci; stableCount = 1; }
-                // Okupansi tepat 64/64 + tepat satu langkah legal sudah deterministik;
-                // menunggu 2 frame aksesibilitas (~2,2 dtk) hanya menambah delay.
-                if (stableCount >= 1) {
+                // 2 frame a11y (~2,2 dtk) sudah cepat sekaligus menolak frame
+                // animasi transien yang 64/64 kebetulan cocok satu langkah.
+                if (stableCount >= 2) {
                     char mover;
                     synchronized (lock) {
                         mover = state.board[chosen.from];

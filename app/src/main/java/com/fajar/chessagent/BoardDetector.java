@@ -219,6 +219,11 @@ public final class BoardDetector {
     static OccMetrics occFromGray(float[] g) {
         OccMetrics m = new OccMetrics();
         double cellArea = (double) CELL * CELL;
+        // Background = median GLOBAL pita tepi 3 px per paritas petak (sama
+        // persis dengan board_occ.occupancy di STB). Rata-rata tepi lokal
+        // tergeser highlight merah/kuning (check/selected): d8 bg 140→98
+        // membuat Raja hitam hilang → board macet 61/64 padahal f1d1+ nyata.
+        double[][] borders = new double[8][8];
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 int base = (r * CELL) * GRID + c * CELL;
@@ -232,7 +237,25 @@ public final class BoardDetector {
                         }
                     }
                 }
-                bg /= Math.max(1, n);
+                borders[r][c] = bg / Math.max(1, n);
+            }
+        }
+        double[] medianBg = new double[2];
+        for (int p = 0; p < 2; p++) {
+            double[] vals = new double[32];
+            int k = 0;
+            for (int r = 0; r < 8; r++) {
+                for (int c = 0; c < 8; c++) {
+                    if ((r + c) % 2 == p) vals[k++] = borders[r][c];
+                }
+            }
+            java.util.Arrays.sort(vals);
+            medianBg[p] = 0.5 * (vals[15] + vals[16]);
+        }
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                int base = (r * CELL) * GRID + c * CELL;
+                double bg = medianBg[(r + c) % 2];
                 // bg-48 (sama dengan DARK_DELTA di board_occ.py STB): bidak putih
                 // besar (Ratu) punya fraksi outline gelap ~0,215 sehingga bg-38
                 // dengan ambang dark>0,18 salah membacanya sebagai bidak hitam.
