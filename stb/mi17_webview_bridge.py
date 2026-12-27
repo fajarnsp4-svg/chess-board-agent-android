@@ -180,6 +180,87 @@ def cmd_setup(c, side):
     })()""" % (side, side))
 
 
+def cmd_view_side(c, side):
+    """Set orientasi tampilan papan (warna bidak di baris bawah) tanpa reset partai."""
+    side = side.lower()
+    if side not in ("w", "b"):
+        raise ValueError("viewSide harus w atau b")
+    cur = cmd_state(c)
+    if cur.get("viewSide") != side:
+        c.eval("""(()=>{ viewSide='%s'; render(); updateStatus(); saveLive();
+          return JSON.stringify({viewSide}); })()""" % side)
+    return cmd_state(c)
+
+
+def cmd_set_fen(c, fen, player_side, view_side=None):
+    """Sinkronkan posisi papan WebView ke FEN (tanpa reset playerSide/cpuSide)."""
+    import chess
+    b = chess.Board(fen)
+    rows = []
+    for r in range(8):
+        row = []
+        for col in range(8):
+            # python-chess: a1=0; JS board: baris 0 = rank 8 (a8=56)
+            p = b.piece_at(chess.square(col, 7 - r))
+            row.append(((("w" if p.color == chess.WHITE else "b")
+                         + p.symbol().upper()) if p else None))
+        rows.append(row)
+    ep = None
+    if b.ep_square is not None:
+        ep = {"r": 7 - chess.square_rank(b.ep_square), "c": chess.square_file(b.ep_square)}
+    cpu_side = "b" if player_side == "w" else "w"
+    vs = view_side or player_side
+    st = {
+        "board": rows,
+        "turn": "w" if b.turn else "b",
+        "castling": {"wK": b.has_kingside_castling_rights(chess.WHITE),
+                     "wQ": b.has_queenside_castling_rights(chess.WHITE),
+                     "bK": b.has_kingside_castling_rights(chess.BLACK),
+                     "bQ": b.has_queenside_castling_rights(chess.BLACK)},
+        "ep": ep,
+        "halfmove": b.halfmove_clock,
+        "fullmove": b.fullmove_number,
+        "lastMove": None,
+        "prevCpuMove": None,
+        "gameOver": b.is_game_over(),
+        "moveList": [],
+        "moveHistory": [],
+        "playerSide": player_side,
+        "cpuSide": cpu_side,
+        "viewSide": vs,
+        "sideSel": player_side,
+    }
+    c.eval("""(()=>{
+      // Hapus riwayat partai lama agar lastRecordedUci/moveCount tidak
+      // memicu bestmove basi setelah sinkronisasi FEN dari iQOO.
+      localStorage.removeItem('caturGames');
+      localStorage.setItem('caturLive', %s);
+      const ok = restoreLive();
+      return JSON.stringify({ok});
+    })()""" % json.dumps(json.dumps(st)))
+    return cmd_state(c)
+
+
+def cmd_cpu_move(c, timeout=20):
+    """Jalankan Stockfish di WebView saat giliran cpuSide (tanpa feed lawan)."""
+    before = cmd_state(c)
+    c.eval("(()=>{ if(typeof cpuMove==='function') cpuMove(); return true; })()")
+    deadline = time.time() + timeout
+    st = before
+    while time.time() < deadline:
+        time.sleep(0.25)
+        st = cmd_state(c)
+        if (st["lastRecordedMover"] == st["cpuSide"]
+                and st["lastRecordedUci"]
+                and (st["moveCount"] > before.get("moveCount", 0)
+                     or st["fen"] != before["fen"])):
+            return {"bestmove": st["lastRecordedUci"], "fen": st["fen"], "state": st}
+        if st["gameOver"]:
+            return {"bestmove": None, "fen": st["fen"], "gameOver": True, "state": st}
+    raise TimeoutError("Stockfish belum selesai dalam %d dtk; status=%s"
+                       % (timeout, st["thinking"]))
+
+
 def cmd_feed(c, uci, timeout=20):
     """Masukkan langkah lawan (UCI) sebagai langkah 'pemain', tunggu balasan Stockfish."""
     before = cmd_state(c)
