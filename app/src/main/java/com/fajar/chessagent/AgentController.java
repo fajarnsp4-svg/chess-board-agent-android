@@ -161,6 +161,8 @@ public final class AgentController {
         float[] quad = BoardDetector.findBoardCorners(frame);
         if (quad == null) {
             status("Auto-kalibrasi: papan tidak terdeteksi (pakai kalibrasi manual 4 sudut)");
+            MAIN.post(() -> { try { android.widget.Toast.makeText(ctx.getApplicationContext(),
+                    "Papan tidak terdeteksi. Tampilkan papan penuh lalu coba lagi.", android.widget.Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {} });
             return false;
         }
         try {
