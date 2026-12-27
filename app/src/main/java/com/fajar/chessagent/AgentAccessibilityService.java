@@ -48,6 +48,7 @@ public final class AgentAccessibilityService extends AccessibilityService {
     }
 
     private void takeFrame() {
+        if (!ScreenCaptureService.shouldUseAccessibilityCapture()) return;
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 takeScreenshot(android.view.Display.DEFAULT_DISPLAY,

@@ -14,7 +14,6 @@ import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
-import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -47,6 +46,8 @@ public final class ScreenCaptureService extends Service {
     /** True setelah Accessibility.takeScreenshot berhasil: MediaProjection diabaikan. */
     public static volatile boolean useAccessibilityCapture = false;
     private static volatile boolean a11ySourceReported = false;
+    /** True setelah frame MediaProjection pertama masuk; bila tetap false, fallback a11y aktif. */
+    private static volatile boolean mediaProjectionFrames = false;
 
     private MediaProjection projection;
     private MediaProjection.Callback projectionCallback;
@@ -62,12 +63,9 @@ public final class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                // Android 14+ (targetSdk 34): tipe FGS harus eksplisit sebelum getMediaProjection()
-                startForeground(1001, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            } else {
-                startForeground(1001, notification());
-            }
+            // Sama seperti referensi yang terbukti di iQOO: targetSdk 33 + FGS biasa
+            // (tanpa FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION yang memicu pembatasan Android 14).
+            startForeground(1001, notification());
             if (!BoardDetector.init()) {
                 AgentController.status("OpenCV gagal dimuat");
                 stopSelf();
@@ -82,11 +80,10 @@ public final class ScreenCaptureService extends Service {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            // WAJIB di Android 14+ (API 34): createVirtualDisplay() melempar
-            // IllegalStateException bila Callback belum terdaftar.
             projectionCallback = new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
+                    mediaProjectionFrames = false;
                     AgentController.status("Tangkap layar dihentikan sistem");
                     stopSelf();
                 }
@@ -101,7 +98,12 @@ public final class ScreenCaptureService extends Service {
             frameThread = new android.os.HandlerThread("chess-agent-frames");
             frameThread.start();
 
-            reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
+            reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
+
+            // Urutan & parameter sama dengan implementasi referensi:
+            // ImageReader(RGBA_8888, 2) → createVirtualDisplay("screencap", ..., flag 16) → listener.
+            virtualDisplay = projection.createVirtualDisplay("screencap", w, h, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
             reader.setOnImageAvailableListener(imgReader -> {
                 long now = System.currentTimeMillis();
                 if (now - lastTs < INTERVAL_MS) return;
@@ -109,6 +111,7 @@ public final class ScreenCaptureService extends Service {
                 if (image == null) return;
                 lastTs = now;
                 if (useAccessibilityCapture) { image.close(); return; }
+                mediaProjectionFrames = true;
                 try {
                     Image.Plane plane = image.getPlanes()[0];
                     java.nio.ByteBuffer buf = plane.getBuffer();
@@ -136,9 +139,6 @@ public final class ScreenCaptureService extends Service {
                     image.close();
                 }
             }, new Handler(frameThread.getLooper()));
-
-            virtualDisplay = projection.createVirtualDisplay("ChessAgentCapture", w, h, dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
             AgentController.status("Tangkap layar aktif (" + w + "x" + h + ")");
         } catch (Throwable t) {
             Log.e("ChessAgent", "Gagal memulai tangkap layar", t);
@@ -182,9 +182,15 @@ public final class ScreenCaptureService extends Service {
         }
     }
 
+    /** Fallback a11y hanya dipakai bila MediaProjection belum/tidak mengirim frame. */
+    public static boolean shouldUseAccessibilityCapture() {
+        return useAccessibilityCapture || !mediaProjectionFrames;
+    }
+
     public static void resetCaptureSource() {
         useAccessibilityCapture = false;
         a11ySourceReported = false;
+        mediaProjectionFrames = false;
     }
 
     private static volatile long previewTs = 0;

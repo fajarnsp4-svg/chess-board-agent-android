@@ -150,14 +150,31 @@ public final class MainActivity extends Activity implements AgentController.Stat
             Toast.makeText(this, "Izin overlay belum aktif (matikan centang atau beri izin)", Toast.LENGTH_LONG).show();
             return;
         }
-        // Sumber frame = AccessibilityService.takeScreenshot (seluruh layar, lintas app),
-        // tidak bergantung MediaProjection / consent pilih app.
-        startAgentAndOverlay();
+        // Consent MediaProjection polos (sama seperti implementasi referensi yang berhasil di iQOO).
+        // Bila ditolak, startAgentAndOverlay() tetap jalan dengan fallback Accessibility.takeScreenshot.
+        try {
+            Intent consent = mpm.createScreenCaptureIntent();
+            startActivityForResult(consent, REQ_CAPTURE);
+        } catch (Throwable t) {
+            appendStatus("Consent MediaProjection gagal: " + t.getMessage()
+                    + " — memakai fallback Accessibility");
+            startAgentAndOverlay();
+        }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_CAPTURE) return;
+        if (resultCode == RESULT_OK && data != null) {
+            Intent svc = new Intent(this, ScreenCaptureService.class);
+            svc.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode);
+            svc.putExtra(ScreenCaptureService.EXTRA_DATA, data);
+            startForegroundService(svc);
+        } else {
+            appendStatus("Consent MediaProjection ditolak — memakai fallback Accessibility.takeScreenshot");
+        }
+        startAgentAndOverlay();
     }
 
     private void startAgentAndOverlay() {
