@@ -247,7 +247,9 @@ def main():
                 time.sleep(0.35)
             except Exception as e:
                 drop_cdp(e)
-                time.sleep(2)
+                # Backoff: jangan membanjiri ADB (dumpsys + su + forward) tiap 2 dtk
+                # saat aplikasi Mi 17 sedang mati/background — itu memicu hang.
+                time.sleep(8)
     except KeyboardInterrupt:
         pass
     finally:
