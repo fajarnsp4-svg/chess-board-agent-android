@@ -400,11 +400,9 @@ class Bridge:
                     # Sisi agen adalah konfigurasi otoritatif STB (POST /side / setup).
                     if not self.state.get("side") and obj.get("side") in ("w", "b"):
                         self.state["side"] = obj["side"]
-                    # viewSide sebelumnya berasal dari SharedPreferences agen yang
-                    # bisa basi (Putih bawah) sebelum kalibrasi → PERCAYA HANYA bila
-                    # agen sudah terkalibrasi; kalau tidak, orientasi dari frame fisik.
-                    if is_cal and obj.get("viewSide") in ("w", "b"):
-                        self.state["viewSide"] = obj["viewSide"]
+                    # viewSide TIDAK pernah diambil dari klaim hello (bisa basi dari
+                    # SharedPreferences): satu-satunya bukti orientasi adalah frame
+                    # fisik 64/64 di authoritative_fen / POST /fen.
             if r != "engine" and obj.get("fen"):
                 adopted = self.authoritative_fen(obj["fen"], "hello")
                 if adopted:

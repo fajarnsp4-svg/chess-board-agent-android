@@ -164,6 +164,24 @@ def main():
         assert legal == ["d2d4"], legal
         print("[6] satu-satunya langkah legal ke frame fisik: d2d4 (terbukti unik)")
 
+        # --- 7) hello dengan viewSide basi TIDAK boleh menimpa orientasi fisik ---
+        b.state["fen"] = authoritative
+        b.state["viewSide"] = "b"
+        orig_timeout = bridge_mod.fresh_occupancy
+        bridge_mod.fresh_occupancy = lambda _b, timeout=3.0: None
+        try:
+            arena.sent.clear()
+            b.handle_json(arena, "arena", {
+                "type": "hello", "fen": authoritative, "side": "b",
+                "viewSide": "w", "calibrated": "true",
+                "quad": bridge_mod.QUAD_N_STR
+            })
+            assert b.state["viewSide"] == "b", ("viewSide basi diadopsi:", b.state["viewSide"])
+            assert not [m for m in arena.sent if m.get("type") in ("calibrate", "resync")]
+        finally:
+            bridge_mod.fresh_occupancy = orig_timeout
+        print("[7] viewSide dari hello diabaikan: orientasi hanya dari bukti fisik")
+
         print("END-TO-END LULUS: seluruh jalur deterministik, 64/64, tanpa tebakan")
     finally:
         bridge_mod.send_text = original_send_text
