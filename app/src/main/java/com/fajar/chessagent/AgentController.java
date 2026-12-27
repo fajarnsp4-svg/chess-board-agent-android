@@ -537,6 +537,29 @@ public final class AgentController {
         return true;
     }
 
+    /**
+     * Pilih langkah dengan perubahan visual terkuat pada pasangan asal+tujuan.
+     * Dipakai saat beberapa kandidat berbagi petak asal (mis. kuda yang ditarik
+     * pada frame yang sama dengan langkah kita): terima hanya bila skornya kuat
+     * dan jelas mengungguli runner-up, jadi tidak menebak.
+     */
+    private static ChessRules.Move bestMove(java.util.List<ChessRules.Move> c, float[] d) {
+        if (c == null || c.isEmpty()) return null;
+        ChessRules.Move best = null;
+        float bestScore = 0, second = 0;
+        for (ChessRules.Move m : c) {
+            float sc = d[m.from] + d[m.to];
+            if (sc > bestScore) {
+                second = bestScore;
+                bestScore = sc;
+                best = m;
+            } else if (sc > second) second = sc;
+        }
+        if (best == null || bestScore < 0.28f) return null;
+        if (second > 0 && bestScore < second * 1.35f) return null;
+        return best;
+    }
+
     private void processFrame(Mat rgba, int w, int h) {
         // Auto-kalibrasi saat belum ada kalibrasi (atau diminta tombol/STB).
         boolean needAuto = autoCalRequest || !AgentSettings.hasCalibration(app);
@@ -627,17 +650,17 @@ public final class AgentController {
                             // agar langkah lawan tidak terlewat dari baseline.
                             java.util.List<ChessRules.Move> opp = new java.util.ArrayList<>();
                             for (ChessRules.Move om : state.legalMoves()) {
-                                if (chg[om.from] < 0.075f || chg[om.to] < 0.075f) continue;
+                                if (chg[om.from] < 0.06f || chg[om.to] < 0.06f) continue;
                                 int extra = 0;
                                 for (int sq = 0; sq < 64; sq++) {
                                     if (sq == om.from || sq == om.to
                                             || sq == mv.from || sq == mv.to) continue;
                                     if (chg[sq] >= 0.06f) extra++;
                                 }
-                                if (extra <= 4) opp.add(om);
+                                if (extra <= 6) opp.add(om);
                             }
-                            if (opp.size() == 1) {
-                                ChessRules.Move om = opp.get(0);
+                            ChessRules.Move om = bestMove(opp, chg);
+                            if (om != null) {
                                 synchronized (lock) { state.apply(om); }
                                 send("opponent_move", "uci", om.uci(), "fen", state.toFen(),
                                         "confidence", "0.90");
@@ -703,7 +726,7 @@ public final class AgentController {
             // Cari langkah legal yang kedua petaknya (from & to) ikut berubah.
             // Highlight kotak terakhir bisa ikut berubah (±4 petak), jadi izinkan
             // perubahan tambahan selama langkahnya unik.
-            float thresh = 0.075f;
+            float thresh = 0.065f;
             java.util.List<ChessRules.Move> matches = new java.util.ArrayList<>();
             for (ChessRules.Move m : state.legalMoves()) {
                 if (diff[m.from] < thresh || diff[m.to] < thresh) continue;
@@ -714,12 +737,13 @@ public final class AgentController {
                 }
                 if (extra <= 4) matches.add(m);
             }
-            if (matches.size() == 1) {
-                String uci = matches.get(0).uci();
+            ChessRules.Move chosen = matches.size() == 1 ? matches.get(0) : bestMove(matches, diff);
+            if (chosen != null) {
+                String uci = chosen.uci();
                 if (uci.equals(stableCandidate)) stableCount++;
                 else { stableCandidate = uci; stableCount = 1; }
                 if (stableCount >= 2) {
-                    ChessRules.Move m = matches.get(0);
+                    ChessRules.Move m = chosen;
                     state.apply(m);
                     lastSig = sig;
                     stableCandidate = null;
