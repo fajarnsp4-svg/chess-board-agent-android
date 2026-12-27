@@ -321,6 +321,13 @@ public final class BoardDetector {
             cand[j + 1] = key;
         }
 
+        // Salin koefisien homografi SEBELUM Mat dilepas: Mat.get pada Mat yang
+        // sudah di-release mengembalikan null → "Attempt to read from null array".
+        double[] hi = new double[9];
+        for (int r = 0; r < 3; r++) {
+            double[] row = inv.get(r, 0);
+            System.arraycopy(row, 0, hi, r * 3, 3);
+        }
         int bestScore = -1, bestOx = ox0, bestOy = oy0, bestSize = GRID;
         boolean bestWb = true;
         long deadline = System.currentTimeMillis() + 2500;
@@ -369,9 +376,9 @@ public final class BoardDetector {
         };
         for (int i = 0; i < 4; i++) {
             double x = pts[i][0], y = pts[i][1];
-            double w = inv.get(2, 0)[0] * x + inv.get(2, 1)[0] * y + inv.get(2, 2)[0];
-            q[i * 2] = (float) ((inv.get(0, 0)[0] * x + inv.get(0, 1)[0] * y + inv.get(0, 2)[0]) / w);
-            q[i * 2 + 1] = (float) ((inv.get(1, 0)[0] * x + inv.get(1, 1)[0] * y + inv.get(1, 2)[0]) / w);
+            double w = hi[6] * x + hi[7] * y + hi[8];
+            q[i * 2] = (float) ((hi[0] * x + hi[1] * y + hi[2]) / w);
+            q[i * 2 + 1] = (float) ((hi[3] * x + hi[4] * y + hi[5]) / w);
         }
         return new Alignment(q, bestWb, bestScore);
     }
