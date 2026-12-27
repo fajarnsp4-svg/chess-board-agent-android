@@ -81,6 +81,59 @@ def send_text(sock, obj):
         pass
 
 
+FRAME_PATH = "/root/opencode/chess-agent/last_frame.jpg"
+try:
+    sys.path.insert(0, "/root/opencode/chess-agent")
+    import board_occ
+except Exception as _e:
+    board_occ = None
+    print("[bridge] board_occ tak dimuat:", _e, flush=True)
+
+
+def fresh_occupancy(b, timeout=1.5):
+    """Minta frame baru dari agen lalu baca okupansi 64 petak deterministik."""
+    if board_occ is None:
+        return None
+    with b.lock:
+        arena = b.arena
+    if arena is None:
+        return None
+    try:
+        mtime0 = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
+    except OSError:
+        mtime0 = 0
+    # Frame basi (>10 dtk) = layanan capture agen tak aktif; jangan kirim snapshot
+    # dan jangan menunggu (menghindari deadlock bila soket WS agen tersumbat).
+    if time.time() - mtime0 > 10:
+        print("[bridge] snapshot basi (%.0f dtk), FEN ditahan" % (time.time() - mtime0),
+              flush=True)
+        return None
+    send_text(arena, {"type": "snapshot"})
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if os.path.exists(FRAME_PATH) and os.path.getmtime(FRAME_PATH) > mtime0:
+                break
+        except OSError:
+            pass
+        time.sleep(0.05)
+    # cv2 diakses lewat board_occ agar modul ini tetap stdlib-only saat startup.
+    img = board_occ.cv2.imread(FRAME_PATH)
+    if img is None:
+        return None
+    return board_occ.occupancy(img)
+
+
+def fen_matches(fen, obs):
+    """(jumlah cocok 0..64, daftar petak beda) antara FEN dan okupansi fisik."""
+    try:
+        e = board_occ.expected(fen)
+    except Exception:
+        return 0, ["FEN_INVALID"]
+    n = sum(a == c for a, c in zip(obs, e))
+    return n, board_occ.diff(fen, obs)
+
+
 class UciEngine:
     """Driver UCI persisten (lokal di STB atau lewat ADB shell ke Mi 17)."""
 
@@ -209,6 +262,53 @@ class Bridge:
         for p in peers:
             send_text(p, obj)
 
+    def request_resync(self, sock=None):
+        with self.lock:
+            fen = self.state.get("fen") or ""
+            side = self.state.get("side")
+            target = sock or self.arena
+        if target is None:
+            return
+        msg = {"type": "resync", "fen": fen}
+        if side in ("w", "b"):
+            msg["side"] = side
+        send_text(target, msg)
+        print("[bridge] -> resync:", fen, flush=True)
+
+    def authoritative_fen(self, claimed, source):
+        """FEN otoritatif = bukti okupansi 64/64 dari papan fisik iQOO.
+
+        FEN dari agen diterima HANYA bila seluruh 64 petak cocok dengan frame
+        baru. Bila tidak, coba turunkan satu-satunya transisi legal dari FEN
+        otoritatif sebelumnya ke okupansi fisik (1 ply / 2 ply). Tak ada
+        ambang, skor, atau tebakan: gagal → None (pertahankan state lama).
+        """
+        if board_occ is None:
+            return claimed
+        obs = fresh_occupancy(self)
+        if obs is None:
+            print("[bridge] %s: frame baru tak tersedia, FEN ditahan" % source, flush=True)
+            return None
+        if claimed:
+            n, bad = fen_matches(claimed, obs)
+            if n == 64:
+                return claimed
+            print("[bridge] %s: FEN DITOLAK (%d/64, %s): %s"
+                  % (source, n, ", ".join(bad[:6]), claimed), flush=True)
+        with self.lock:
+            prev = self.state.get("fen")
+        if prev:
+            tr = board_occ.unique_transition(prev, obs, max_ply=2)
+            if tr:
+                ucis, derived = tr
+                print("[bridge] %s: FEN dari okupansi fisik (%s) -> %s"
+                      % (source, ",".join(ucis), derived), flush=True)
+                return derived
+            n, bad = fen_matches(prev, obs)
+            print("[bridge] %s: okupansiTakUnik vs FEN lama (%d/64, %s)"
+                  % (source, n, ", ".join(bad[:6])), flush=True)
+        return None
+
     def handle_json(self, sock, role, obj):
         typ = obj.get("type", "")
         if typ == "hello":
@@ -219,6 +319,7 @@ class Bridge:
                 else:
                     self.arena = sock
             resync_fen = None
+            adopt_hello = False
             old_view = self.state.get("viewSide")
             if r != "engine":
                 with self.lock:
@@ -230,12 +331,19 @@ class Bridge:
                         self.state["side"] = obj["side"]
                     if obj.get("viewSide") in ("w", "b"):
                         self.state["viewSide"] = obj["viewSide"]
-                    if obj.get("fen") and not self.state.get("fen"):
-                        # Bridge baru saja restart: adopsi FEN dari agen
-                        self.state["fen"] = obj["fen"]
-                    elif (obj.get("fen") and self.state.get("fen")
-                          and obj["fen"] != self.state["fen"]):
+                    adopt_hello = bool(obj.get("fen") and not self.state.get("fen"))
+                    if not adopt_hello and obj.get("fen") and self.state.get("fen") \
+                            and obj["fen"] != self.state["fen"]:
                         resync_fen = self.state["fen"]
+            if r != "engine" and adopt_hello:
+                # Bridge baru saja restart: adopsi FEN hanya bila 64/64 cocok
+                # dengan papan fisik iQOO (di luar lock: authoritative_fen
+                # memakai lock sendiri).
+                adopted = self.authoritative_fen(obj["fen"], "hello")
+                if adopted:
+                    with self.lock:
+                        if not self.state.get("fen"):
+                            self.state["fen"] = adopted
             if r != "engine" and obj.get("viewSide") and obj["viewSide"] != old_view:
                 print("[bridge] orientasi papan iQOO:",
                       "Putih bawah" if obj["viewSide"] == "w" else "Hitam bawah (terbalik)",
@@ -256,14 +364,17 @@ class Bridge:
                       "; FEN awal:", obj["fen"], flush=True)
             print("[bridge] hello role=", r, "from", sock.getpeername(), flush=True)
         elif typ == "opponent_move":
-            fen = obj.get("fen")
             uci = obj.get("uci")
+            fen = self.authoritative_fen(obj.get("fen"), "opponent_move")
+            if not fen:
+                print("[bridge] lawan", uci, "DITOLAK (tak ada bukti 64/64); minta resync", flush=True)
+                self.request_resync(sock)
+                return
             with self.lock:
                 self.state["last_opponent"] = uci
                 self.state["fen"] = fen
             print("[bridge] lawan:", uci, "conf", obj.get("confidence"), "fen:", fen, flush=True)
-            if fen:
-                self.play_for(fen, "opponent_move")
+            self.play_for(fen, "opponent_move")
         elif typ == "desync":
             now = time.time()
             with self.lock:
@@ -284,9 +395,13 @@ class Bridge:
         elif typ == "get_fen":
             send_text(sock, {"type": "fen", "fen": self.state["fen"] or ""})
         elif typ in ("played", "status", "error"):
-            if typ == "played" and obj.get("fen"):
-                with self.lock:
-                    self.state["fen"] = obj["fen"]
+            if typ == "played":
+                fen = self.authoritative_fen(obj.get("fen"), "played")
+                if fen:
+                    with self.lock:
+                        self.state["fen"] = fen
+                else:
+                    self.request_resync(sock)
             print("[bridge]", typ, obj.get("uci") or obj.get("message") or "", flush=True)
         else:
             print("[bridge] pesan:", obj, flush=True)
@@ -426,24 +541,39 @@ class Handler(socketserver.BaseRequestHandler):
                 obj = json.loads(body.decode("utf-8") or "{}")
                 fen = obj.get("fen", "")
                 b = self.server.bridge
+                occ_match, bad = None, []
+                if fen and not obj.get("force"):
+                    obs = fresh_occupancy(b)
+                    if obs is None:
+                        resp = json.dumps({"ok": False, "error": "frame iQOO tak tersedia"}).encode()
+                        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                     + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                        return
+                    occ_match, bad = fen_matches(fen, obs)
+                    # Tidak ada toleransi: 63/64 = satu bidak hantu = ditolak.
+                    if occ_match != 64:
+                        print("[bridge] FEN DITOLAK: okupansi", occ_match,
+                              "/64", bad[:6], "->", fen, flush=True)
+                        resp = json.dumps({"ok": False, "match": occ_match,
+                                           "diff": bad,
+                                           "error": "FEN tak cocok 64/64 dengan papan iQOO"}).encode()
+                        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                     + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                        return
                 with b.lock:
                     b.state["fen"] = fen
-                    arena = b.arena
-                if fen and arena is not None:
-                    try:
-                        msg = {"type": "resync", "fen": fen}
-                        if b.state.get("side") in ("w", "b"):
-                            msg["side"] = b.state["side"]
-                        send_text(arena, msg)
-                    except Exception:
-                        pass
-                resp = json.dumps({"ok": bool(fen)}).encode()
+                if occ_match is not None:
+                    print("[bridge] FEN diterima (okupansi 64/64):", fen, flush=True)
+                if fen:
+                    b.request_resync()
+                resp = json.dumps({"ok": bool(fen), "match": occ_match}).encode()
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
                 return
             if "upgrade" not in headers or headers.get("upgrade", "").lower() != "websocket":
                 sock.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
                 return
+            sock.settimeout(5)
             key = headers.get("sec-websocket-key", "")
             accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
             sock.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"

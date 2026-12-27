@@ -139,6 +139,7 @@ def main():
             c = None
         configured_side = None
 
+    last_sent = None  # (uci, fen, waktu) — cegah badai gestur untuk bestmove sama
     try:
         while True:
             try:
@@ -191,70 +192,58 @@ def main():
                 if view_side in ("w", "b"):
                     cmd_view_side(cl, view_side)
 
-                # FEN WebView mengikuti iQOO. Bila ada balasan lawan yang belum
-                # diproses, WebView harus berada di posisi SEBELUM langkah lawan
-                # agar doPlayerMove(uci) legal. chess.Board(fen) tak punya
-                # move_stack, jadi posisi sebelumnya tak bisa dihitung dengan
-                # b.pop(); cukup cek apakah WebView sudah precon / sudah pasca.
+                # Otoritas tunggal = FEN iQOO (bridge). WebView WAJIB identik
+                # sebelum Stockfish dijalankan; jangan pernah feed ke state WebView
+                # yang basi/berisi bidak hantu. Verifikasi ulang setelah cmd_set_fen.
                 new_opp = bool(opp and opp != last_opponent and fen)
                 cur = cmd_state(cl)
-                feed_needed = False
-                if new_opp:
-                    if same_position(cur["fen"], fen):
-                        # WebView sudah memuat posisi setelah langkah lawan
-                        # (mis. karena resync/start ulang): jangan feed ulang.
-                        last_opponent = opp
-                    elif leads_to(cur["fen"], opp, fen):
-                        feed_needed = True
-                    else:
-                        # Posisi lokal tak relevan; kunci ke FEN iQOO & langsung
-                        # minta Stockfish berjalan dari posisi tersebut.
+                if fen and not same_position(cur["fen"], fen):
+                    for _ in range(2):
                         out = cmd_set_fen(cl, fen, webview_side,
                                           view_side or webview_side)
                         print("[engine-loop] sinkron FEN dari iQOO: %s -> %s"
                               % (cur["fen"], out["fen"]), flush=True)
                         cur = out
-                        last_opponent = opp
-                elif fen and not same_position(cur["fen"], fen):
-                    out = cmd_set_fen(cl, fen, webview_side,
-                                      view_side or webview_side)
-                    print("[engine-loop] sinkron FEN dari iQOO: %s -> %s"
-                          % (cur["fen"], out["fen"]), flush=True)
-                    cur = out
+                        if same_position(cur["fen"], fen):
+                            break
+                    if not same_position(cur["fen"], fen):
+                        print("[engine-loop] GAGAL sinkron FEN WebView; tahan bestmove",
+                              flush=True)
+                        time.sleep(1)
+                        continue
+                if new_opp:
+                    last_opponent = opp
 
-                if not feed_needed and cur["turn"] == cur["cpuSide"]:
-                    # Agen yang harus jalan (belum ada opponent_move baru, mis.
-                    # loop dimulai ulang / WebView sudah di posisi pasca-lawan):
-                    # jalankan Stockfish lalu teruskan bestmove ke iQOO.
+                if cur["turn"] == cur["cpuSide"]:
+                    # Agen yang harus jalan: jalankan Stockfish dari FEN terverifikasi,
+                    # lalu teruskan bestmove ke iQOO.
                     prev_fg = ensure_foreground(target, PKG)
                     try:
                         out = cmd_cpu_move(cl, args.timeout)
                         bm = out.get("bestmove")
                         if bm:
-                            post_play(base, bm, out.get("fen"))
-                            print("[engine-loop] CPU (giliran agen) -> play %s"
-                                  % bm, flush=True)
+                            # Bestmove hanya sah bila FEN iQOO tidak berubah selama
+                            # Stockfish berpikir; jika berubah, buang dan sinkron ulang.
+                            now_st = get_state(base)
+                            if same_position(now_st.get("fen"), out.get("fen")) \
+                                    and same_position(fen, out.get("fen")):
+                                throttled = (last_sent is not None
+                                             and bm == last_sent[0]
+                                             and same_position(fen, last_sent[1])
+                                             and time.time() - last_sent[2] < 12)
+                                if not throttled:
+                                    post_play(base, bm)
+                                    last_sent = (bm, fen, time.time())
+                                    print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
+                                          % (bm, out.get("fen")), flush=True)
+                            else:
+                                print("[engine-loop] FEN berubah saat berpikir; buang %s"
+                                      % bm, flush=True)
                         else:
                             print("[engine-loop] game over", flush=True)
                     finally:
                         restore_foreground(target, prev_fg)
                     continue
-
-                if feed_needed:
-                    last_opponent = opp
-                    # Stockfish butuh app foreground saat menunggu bestmove;
-                    # kembalikan fokus ke app sebelumnya setelah selesai.
-                    prev_fg = ensure_foreground(target, PKG)
-                    try:
-                        out = cmd_feed(cl, opp, args.timeout)
-                        bm = out.get("bestmove")
-                        if bm:
-                            post_play(base, bm, out.get("fen"))
-                            print("[engine-loop] %s -> bestmove %s" % (opp, bm), flush=True)
-                        else:
-                            print("[engine-loop] %s -> game over" % opp, flush=True)
-                    finally:
-                        restore_foreground(target, prev_fg)
                 time.sleep(0.35)
             except Exception as e:
                 drop_cdp(e)
