@@ -21,7 +21,7 @@ public class BoardDetectorMathTest {
         for (int i = 0; i < 8; i++) assertEquals(expPreview[i], preview[i], 0.2);
 
         float[] full = AgentSettings.scaleNormalizedQuad(QUAD_N, 1080, 2358);
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 8; i += 2) {
             assertEquals(preview[i] * 1080f / 412f, full[i], 0.5);
             assertEquals(preview[i + 1] * 2358f / 900f, full[i + 1], 0.5);
         }
