@@ -503,7 +503,8 @@ public final class BoardDetector {
             int sMin = Math.max(14, bw / 14);
             int sMax = Math.min(bw / 4, bh / 4);
             for (int s = sMin; s <= sMax; s++) {
-                Imgproc.boxFilter(gray, mean, -1, new Size(s, s), new Point(-1, -1),
+                // ddepth CV_32F agar blocks & kernel sama-sama float untuk matchTemplate
+                Imgproc.boxFilter(gray, mean, CvType.CV_32F, new Size(s, s), new Point(-1, -1),
                         false, Core.BORDER_CONSTANT);
                 int cols = (bw - s) / s, rows = (bh - s) / s;
                 if (cols < 8 || rows < 8) continue;
