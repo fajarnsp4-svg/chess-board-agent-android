@@ -412,8 +412,8 @@ public final class BoardDetector {
             Imgproc.resize(warped, small, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
             Imgproc.cvtColor(small, smallGray8, Imgproc.COLOR_RGBA2GRAY);
             small.convertTo(smallF, CvType.CV_32F);
-            float[] rgba = new float[GRID * GRID * 4];
-            smallF.get(0, 0, rgba);
+            float[] px = new float[GRID * GRID * 4];
+            smallF.get(0, 0, px);
             Mat g8 = new Mat(), g8f = new Mat();
             try {
                 for (int r = 0; r < 8; r++) {
@@ -433,7 +433,7 @@ public final class BoardDetector {
                             for (int y = 4; y < CELL; y += 8) {
                                 for (int x = 4; x < CELL; x += 8) {
                                     int base = ((r * CELL + y) * GRID + (c * CELL + x)) * 4;
-                                    dr += rgba[base]; dg += rgba[base + 1]; db += rgba[base + 2];
+                                    dr += px[base]; dg += px[base + 1]; db += px[base + 2];
                                 }
                             }
                             f[64] = (float) ((dr - dg) / 36.0 / 255.0);
