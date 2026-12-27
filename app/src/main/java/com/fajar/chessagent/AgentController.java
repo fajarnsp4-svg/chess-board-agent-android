@@ -364,23 +364,6 @@ public final class AgentController {
         return m;
     }
 
-    /** Parse quad ter-normalisasi [0..1] dari STB; null bila invalid. */
-    static float[] parseNormalizedQuad(String s) {
-        if (s == null || s.isEmpty()) return null;
-        String[] p = s.split(",");
-        if (p.length != 8) return null;
-        float[] q = new float[8];
-        try {
-            for (int i = 0; i < 8; i++) {
-                q[i] = Float.parseFloat(p[i].trim());
-                if (!Float.isFinite(q[i]) || q[i] < 0f || q[i] > 1f) return null;
-            }
-        } catch (NumberFormatException e) {
-            return null;
-        }
-        return q;
-    }
-
     /**
      * Kalibrasi dari SATU sumber kebenaran geometri: quad otoritatif dari STB.
      * Tidak ada deteksi sudut/heuristik di perangkat; satu warp + bukti eksak
@@ -572,7 +555,7 @@ public final class AgentController {
                     break;
                 }
                 case "calibrate": {
-                    float[] nq = parseNormalizedQuad(o.optString("quad", ""));
+                    float[] nq = AgentSettings.parseNormalizedQuad(o.optString("quad", ""));
                     if (nq == null) {
                         status("Auto-kalibrasi: quad otoritatif dari STB tidak tersedia");
                         break;

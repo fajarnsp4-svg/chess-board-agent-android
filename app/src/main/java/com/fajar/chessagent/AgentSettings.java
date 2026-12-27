@@ -91,6 +91,24 @@ public final class AgentSettings {
             q[i] = nq[i] * w;
             q[i + 1] = nq[i + 1] * h;
         }
+        for (float v : q) if (!Float.isFinite(v)) return null;
+        return q;
+    }
+
+    /** Parse quad ter-normalisasi [0..1] dari STB; null bila invalid. Murni matematika. */
+    public static float[] parseNormalizedQuad(String s) {
+        if (s == null || s.isEmpty()) return null;
+        String[] p = s.split(",");
+        if (p.length != 8) return null;
+        float[] q = new float[8];
+        try {
+            for (int i = 0; i < 8; i++) {
+                q[i] = Float.parseFloat(p[i].trim());
+                if (!Float.isFinite(q[i]) || q[i] < 0f || q[i] > 1f) return null;
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
         return q;
     }
 
