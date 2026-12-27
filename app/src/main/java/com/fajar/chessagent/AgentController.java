@@ -70,6 +70,29 @@ public final class AgentController {
         this.agentSide = whiteBottom ? "w" : "b";
     }
 
+    /** Setel ulang baseline visual dari frame terakhir (dipakai saat resync FEN). */
+    private void refreshBaseline() {
+        android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+        float[] screen = AgentSettings.screenCorners(app);
+        if (bmp == null || screen == null || screen.length != 8) return;
+        Mat rgba = bitmapToRgba(bmp);
+        try {
+            float[] logical = AgentSettings.logicalCorners(screen, whiteBottom);
+            int cw = AgentSettings.captureWidth(app), ch = AgentSettings.captureHeight(app);
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
+                for (int i = 0; i < 8; i += 2) {
+                    logical[i] = logical[i] * w / cw;
+                    logical[i + 1] = logical[i + 1] * h / ch;
+                }
+            }
+            lastSig = BoardDetector.frameSignature(rgba, logical);
+            prevSig = null;
+            stableCandidate = null;
+            stableCount = 0;
+        } catch (Throwable ignored) { } finally { rgba.release(); }
+    }
+
     /** Kirim identitas lengkap ke STB: FEN, sisi agen, dan orientasi papan (warna di bawah). */
     private void sendHello() {
         send("hello", "fen", currentFen(), "side", agentSide,
@@ -484,12 +507,20 @@ public final class AgentController {
                             ChessRules.fromFen(fen); // validasi
                             pendingFen = fen;
                             if (!AgentSettings.hasCalibration(app)) AgentSettings.setInitialFen(app, fen);
-                            if (type.equals("resync")) {
-                                synchronized (lock) {
+                            synchronized (lock) {
+                                if (state.toFen().equals(fen)) {
+                                    // FEN sama: cukup segarkan baseline agar noise lama
+                                    // tidak memicu desync berulang setelah bridge restart.
+                                    if (type.equals("resync")) refreshBaseline();
+                                } else {
                                     state = ChessRules.fromFen(fen);
                                     awaitingBoard = false;
+                                    pendingPlayMove = null;
+                                    playRetryStage = 0;
+                                    refreshBaseline();
+                                    if (type.equals("resync"))
+                                        status("Resync FEN dari STB: " + fen);
                                 }
-                                status("Resync FEN dari STB: " + fen);
                             }
                         } catch (Exception ignored) { }
                     }
