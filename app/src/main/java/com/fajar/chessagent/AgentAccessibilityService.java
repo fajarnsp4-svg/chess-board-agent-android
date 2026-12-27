@@ -17,11 +17,21 @@ public final class AgentAccessibilityService extends AccessibilityService {
     private static volatile Handler shotHandler;
     private static volatile long lastFailLog = 0;
     private static volatile long lastStaleLog = 0;
+    private static volatile boolean shotInFlight = false;
+    private static volatile long shotInFlightSince = 0;
     private static final Runnable shotTask = new Runnable() {
         @Override public void run() {
+            Handler h = shotHandler;
+            if (h == null) return;
             AgentAccessibilityService s = instance;
-            if (s != null && AgentController.isRunning()) {
-                s.takeFrame();
+            // Watchdog: bila callback takeScreenshot tak pernah pulang,
+            // shotInFlight akan mengunci loop selamanya (agen "berhenti").
+            if (shotInFlight && SystemClock.elapsedRealtime() - shotInFlightSince > 2000) {
+                shotInFlight = false;
+                logShotError("callback mandek >2 dtk, loop diulang");
+            }
+            boolean scheduled = false;
+            if (s != null && AgentController.isRunning() && !shotInFlight) {
                 long age = ScreenCaptureService.lastFrameAgeMs();
                 long now = SystemClock.elapsedRealtime();
                 if (age > 5000 && now - lastStaleLog > 12000) {
@@ -29,9 +39,16 @@ public final class AgentAccessibilityService extends AccessibilityService {
                     AgentController.status("Frame layar mandek " + (age / 1000)
                             + " dtk; fallback aksesibilitas aktif");
                 }
+                shotInFlight = true;
+                shotInFlightSince = SystemClock.elapsedRealtime();
+                scheduled = true;
+                s.takeFrame(() -> {
+                    shotInFlight = false;
+                    Handler hh = shotHandler;
+                    if (hh != null) hh.postDelayed(shotTask, 300);
+                });
             }
-            Handler h = shotHandler;
-            if (h != null) h.postDelayed(this, 1100); // Android membatasi ~1 screenshot/detik
+            if (!scheduled) h.postDelayed(this, 300);
         }
     };
 
@@ -57,8 +74,11 @@ public final class AgentAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void takeFrame() {
-        if (!ScreenCaptureService.shouldUseAccessibilityCapture()) return;
+    private void takeFrame(Runnable done) {
+        if (!ScreenCaptureService.shouldUseAccessibilityCapture()) {
+            done.run();
+            return;
+        }
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 takeScreenshot(android.view.Display.DEFAULT_DISPLAY,
@@ -74,21 +94,29 @@ public final class AgentAccessibilityService extends AccessibilityService {
                             buf.close();
                         } catch (Throwable t) {
                             logShotError("wrap: " + t.getMessage());
+                        } finally {
+                            done.run();
                         }
                     }
                     @Override public void onFailure(int errorCode) {
                         logShotError("error " + errorCode);
+                        done.run();
                     }
                 });
             } else {
                 // API 26-33: metode lama takeScreenshot() (tidak ada di stub compileSdk 34)
-                java.lang.reflect.Method m = AccessibilityService.class.getMethod("takeScreenshot");
-                Bitmap bmp = (Bitmap) m.invoke(this);
-                if (bmp != null) ScreenCaptureService.onScreenshotFrame(bmp);
-                else logShotError("null (API<34)");
+                try {
+                    java.lang.reflect.Method m = AccessibilityService.class.getMethod("takeScreenshot");
+                    Bitmap bmp = (Bitmap) m.invoke(this);
+                    if (bmp != null) ScreenCaptureService.onScreenshotFrame(bmp);
+                    else logShotError("null (API<34)");
+                } finally {
+                    done.run();
+                }
             }
         } catch (Throwable t) {
             logShotError(t.getMessage());
+            done.run();
         }
     }
 

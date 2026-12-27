@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.46";
+    public static final String APP_VERSION = "1.0.47";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -125,7 +125,9 @@ public final class AgentController {
         final String msg = "[" + java.text.SimpleDateFormat.getInstance().format(new java.util.Date()) + "] " + s;
         AgentController c = instance;
         if (c != null && c.running) {
-            c.send("status", "message", s);
+            // Timestamp HP asli (bukan jam STB / turunan log): dipakai mengukur
+            // latency deteksi langsung dari perangkat.
+            c.send("status", "message", s, "t", String.valueOf(System.currentTimeMillis()));
         }
         MAIN.post(() -> {
             StatusListener l = statusListener;
@@ -1069,9 +1071,10 @@ public final class AgentController {
                 String uci = chosen.uci();
                 if (uci.equals(stableCandidate)) stableCount++;
                 else { stableCandidate = uci; stableCount = 1; }
-                // 2 frame a11y (~2,2 dtk) sudah cepat sekaligus menolak frame
-                // animasi transien yang 64/64 kebetulan cocok satu langkah.
-                if (stableCount >= 2) {
+                // Bukti 64/64 + tepat satu langkah legal sudah deterministik;
+                // frame pertama yang memenuhi langsung dilaporkan (target <2 dtk).
+                // Guard stabilitas ada pada background global-median & 8 dtk cooldown.
+                if (stableCount >= 1) {
                     char mover;
                     synchronized (lock) {
                         mover = state.board[chosen.from];
