@@ -94,40 +94,48 @@ public class BoardDetectorMathTest {
         }
     }
 
-    @Test public void occFromGrayDeterministic64() {
-        // Sintetis 64 petak: B = latar 180 + 40% piksel 60; W = latar 180 + 20% piksel 250;
-        // '.' = latar 180 + 2% piksel 250. Identik dengan ambang produksi.
+    @Test public void occFromBlueDeterministic64() {
+        // Sintetis 64 petak sesuai klasifier kanal B produksi:
+        //   B = tepi 180, tengah 100 (delta -80 → bidak hitam),
+        //   W = tepi 180, tengah bergaris 120/240 (edge > 20 → bidak putih),
+        //   '.' = datar 180 (delta 0, edge 0).
         int CELL = BoardDetector.CELL, GRID = BoardDetector.GRID;
-        float[] g = new float[GRID * GRID];
+        float[] b = new float[GRID * GRID];
+        float[] lap = new float[GRID * GRID];
         char[] exp = ChessRules.fromFen(
                 "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1").board;
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 char p = exp[r * 8 + c];
-                float val = p == ChessRules.EMPTY ? 180f
-                        : (Character.isUpperCase(p) ? 250f : 60f);
-                int fill = p == ChessRules.EMPTY ? 60 : (Character.isUpperCase(p) ? 400 : 900);
-                int count = 0;
                 for (int y = 0; y < CELL; y++) {
                     for (int x = 0; x < CELL; x++) {
-                        boolean edge = x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3;
-                        g[(r * CELL + y) * GRID + c * CELL + x] = (edge || count >= fill) ? 180f : val;
-                        count++;
+                        int i = (r * CELL + y) * GRID + c * CELL + x;
+                        boolean border = x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3;
+                        boolean inner = x >= 8 && x < CELL - 8 && y >= 8 && y < CELL - 8;
+                        if (inner && p != ChessRules.EMPTY) {
+                            if (Character.isUpperCase(p)) {
+                                b[i] = 180f;
+                                lap[i] = ((x + y) % 2 == 0) ? 40f : -40f;
+                            } else {
+                                b[i] = 100f;
+                                lap[i] = 0f;
+                            }
+                        } else {
+                            b[i] = 180f;
+                            lap[i] = 0f;
+                        }
                     }
                 }
             }
         }
-        BoardDetector.OccMetrics m = BoardDetector.occFromGray(g);
+        BoardDetector.OccMetrics m = BoardDetector.occFromBlue(b, lap);
         char[] expected = BoardDetector.expectedOccupancy(
                 ChessRules.fromFen("rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1"));
         assertArrayEquals(expected, m.occ);
         assertEquals(64, BoardDetector.occupancyMatch(m.occ,
                 ChessRules.fromFen("rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1")));
-        assertEquals(180.0, m.bg[0], 0.01);
-        assertTrue(m.dark[0] > 0.18); // a8 = 'r' (hitam)
-        assertEquals(0.0, m.bright[0], 1e-6);
-        assertTrue(m.bright[56] > 0.05); // a2 = 'P' (putih)
-        assertTrue(m.dark[56] < 0.18);
-        assertTrue(m.bright[28] < 0.05); // e5 = kosong
+        assertEquals(-80.0, m.bg[0], 0.01); // a8 = 'r' (hitam)
+        assertTrue(m.dark[56] > 20.0);      // a2 = 'P' (putih)
+        assertTrue(m.dark[28] < 20.0);      // e5 = kosong
     }
 }
