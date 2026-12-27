@@ -872,7 +872,7 @@ public final class AgentController {
     /** Minta FEN otoritatif dari STB bila papan tak bisa dijelaskan satu langkah legal. */
     private void requestAuthoritativeFen() {
         long now = System.currentTimeMillis();
-        if (now - lastFenCheckAt < 8000) return;
+        if (now - lastFenCheckAt < 2000) return;
         lastFenCheckAt = now;
         sendRaw("{\"type\":\"get_fen\"}");
     }
@@ -961,7 +961,10 @@ public final class AgentController {
                 // langkah kita + (bila sudah masuk) balasan lawan dalam frame yang sama.
                 if (motion < 0.02f) {
                     stableCount++;
-                    int need = playRetryStage == 1 ? 8 : 4; // tap-tap punya jeda 260ms
+                    // Accessibility.takeScreenshot dibatasi ~1/detik; 8 frame = 8,8 dtk
+                    // dead delay. 2 frame (atau 3 untuk MediaProjection 250ms)
+                    // cukup untuk memastikan animasi berhenti.
+                    int need = ScreenCaptureService.useAccessibilityCapture ? 2 : 3;
                     if (stableCount >= need) {
                         ChessRules.Move mv = pendingPlayMove;
                         float[] chg = BoardDetector.signatureDiff(base, sig);
@@ -1060,7 +1063,9 @@ public final class AgentController {
                 String uci = chosen.uci();
                 if (uci.equals(stableCandidate)) stableCount++;
                 else { stableCandidate = uci; stableCount = 1; }
-                if (stableCount >= 2) {
+                // Okupansi tepat 64/64 + tepat satu langkah legal sudah deterministik;
+                // menunggu 2 frame aksesibilitas (~2,2 dtk) hanya menambah delay.
+                if (stableCount >= 1) {
                     char mover;
                     synchronized (lock) {
                         mover = state.board[chosen.from];

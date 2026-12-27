@@ -233,12 +233,15 @@ public final class BoardDetector {
                     }
                 }
                 bg /= Math.max(1, n);
+                // bg-48 (sama dengan DARK_DELTA di board_occ.py STB): bidak putih
+                // besar (Ratu) punya fraksi outline gelap ~0,215 sehingga bg-38
+                // dengan ambang dark>0,18 salah membacanya sebagai bidak hitam.
                 int dark = 0, bright = 0;
                 for (int y = 0; y < CELL; y++) {
                     int row = base + y * GRID;
                     for (int x = 0; x < CELL; x++) {
                         double v = g[row + x];
-                        if (v < bg - 38) dark++;
+                        if (v < bg - 48) dark++;
                         else if (v > bg + 38) bright++;
                     }
                 }
