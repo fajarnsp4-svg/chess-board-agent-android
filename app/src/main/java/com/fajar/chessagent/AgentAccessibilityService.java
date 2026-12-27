@@ -16,10 +16,20 @@ public final class AgentAccessibilityService extends AccessibilityService {
     private static volatile HandlerThread shotThread;
     private static volatile Handler shotHandler;
     private static volatile long lastFailLog = 0;
+    private static volatile long lastStaleLog = 0;
     private static final Runnable shotTask = new Runnable() {
         @Override public void run() {
             AgentAccessibilityService s = instance;
-            if (s != null && AgentController.isRunning()) s.takeFrame();
+            if (s != null && AgentController.isRunning()) {
+                s.takeFrame();
+                long age = ScreenCaptureService.lastFrameAgeMs();
+                long now = SystemClock.elapsedRealtime();
+                if (age > 5000 && now - lastStaleLog > 12000) {
+                    lastStaleLog = now;
+                    AgentController.status("Frame layar mandek " + (age / 1000)
+                            + " dtk; fallback aksesibilitas aktif");
+                }
+            }
             Handler h = shotHandler;
             if (h != null) h.postDelayed(this, 1100); // Android membatasi ~1 screenshot/detik
         }

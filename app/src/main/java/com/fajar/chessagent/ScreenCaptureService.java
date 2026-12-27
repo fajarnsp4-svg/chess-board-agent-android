@@ -49,6 +49,12 @@ public final class ScreenCaptureService extends Service {
     private static volatile boolean a11ySourceReported = false;
     /** True setelah frame MediaProjection pertama masuk; bila tetap false, fallback a11y aktif. */
     private static volatile boolean mediaProjectionFrames = false;
+    /** Waktu frame terakhir dari sumber mana pun; dipakai mendeteksi MediaProjection yang mandek tanpa onStop. */
+    private static volatile long lastFrameTs = 0;
+
+    public static long lastFrameAgeMs() {
+        return lastFrameTs == 0 ? -1 : System.currentTimeMillis() - lastFrameTs;
+    }
 
     private MediaProjection projection;
     private MediaProjection.Callback projectionCallback;
@@ -117,6 +123,7 @@ public final class ScreenCaptureService extends Service {
                 lastTs = now;
                 if (useAccessibilityCapture) { image.close(); return; }
                 mediaProjectionFrames = true;
+                lastFrameTs = now;
                 try {
                     Image.Plane plane = image.getPlanes()[0];
                     java.nio.ByteBuffer buf = plane.getBuffer();
@@ -158,6 +165,7 @@ public final class ScreenCaptureService extends Service {
     public static void onScreenshotFrame(Bitmap bmp) {
         if (bmp == null) return;
         useAccessibilityCapture = true;
+        lastFrameTs = System.currentTimeMillis();
         int w = bmp.getWidth(), h = bmp.getHeight();
         if (!a11ySourceReported) {
             a11ySourceReported = true;
@@ -197,15 +205,17 @@ public final class ScreenCaptureService extends Service {
         }
     }
 
-    /** Fallback a11y hanya dipakai bila MediaProjection belum/tidak mengirim frame. */
+    /** Fallback a11y dipakai bila MediaProjection belum pernah kirim frame ATAU sudah mandek >2,5 dtk. */
     public static boolean shouldUseAccessibilityCapture() {
-        return useAccessibilityCapture || !mediaProjectionFrames;
+        long age = lastFrameAgeMs();
+        return useAccessibilityCapture || !mediaProjectionFrames || (age >= 0 && age > 2500);
     }
 
     public static void resetCaptureSource() {
         useAccessibilityCapture = false;
         a11ySourceReported = false;
         mediaProjectionFrames = false;
+        lastFrameTs = 0;
     }
 
     private static volatile long previewTs = 0;
