@@ -202,77 +202,54 @@ public final class BoardDetector {
     }
 
     public static OccMetrics occupancyMetricsWarped(Mat warped) {
-        Mat gray8 = new Mat();
-        Mat gray = new Mat();
+        Mat b8 = new Mat();
+        Mat b = new Mat();
+        Mat lap = new Mat();
         try {
-            Imgproc.cvtColor(warped, gray8, Imgproc.COLOR_RGBA2GRAY);
-            gray8.convertTo(gray, CvType.CV_32F);
-            float[] g = new float[GRID * GRID];
-            gray.get(0, 0, g);
-            return occFromGray(g);
+            // warped = RGBA: kanal 2 = B. Kanal B hampir kebal terhadap
+            // highlight cyan last-move yang menurunkan kanal R hingga -140.
+            Core.extractChannel(warped, b8, 2);
+            Imgproc.Laplacian(b8, lap, CvType.CV_64F);
+            b8.convertTo(b, CvType.CV_32F);
+            float[] bv = new float[GRID * GRID];
+            float[] lv = new float[GRID * GRID];
+            b.get(0, 0, bv);
+            lap.get(0, 0, lv);
+            return occFromBlue(bv, lv);
         } finally {
-            gray8.release(); gray.release();
+            b8.release(); b.release(); lap.release();
         }
     }
 
-    /** Klasifikasi 3 kelas ('.'/'W'/'B') dari grayscale 32F GRID x GRID. */
-    static OccMetrics occFromGray(float[] g) {
+    /** Klasifikasi 3 kelas ('.'/'W'/'B') dari kanal B + Laplacian 32F GRID x GRID. */
+    static OccMetrics occFromBlue(float[] b, float[] lap) {
         OccMetrics m = new OccMetrics();
         double cellArea = (double) CELL * CELL;
-        // Background = median GLOBAL pita tepi 3 px per paritas petak (sama
-        // persis dengan board_occ.occupancy di STB). Rata-rata tepi lokal
-        // tergeser highlight merah/kuning (check/selected): d8 bg 140→98
-        // membuat Raja hitam hilang → board macet 61/64 padahal f1d1+ nyata.
-        double[][] borders = new double[8][8];
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 int base = (r * CELL) * GRID + c * CELL;
-                double bg = 0;
-                int n = 0;
+                double bg = 0, inner = 0, edge = 0;
+                int nBorder = 0, nInner = 0;
                 for (int y = 0; y < CELL; y++) {
                     int row = base + y * GRID;
                     for (int x = 0; x < CELL; x++) {
+                        int i = row + x;
+                        edge += Math.abs(lap[i]);
                         if (x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3) {
-                            bg += g[row + x]; n++;
+                            bg += b[i]; nBorder++;
+                        } else if (x >= 8 && x < CELL - 8 && y >= 8 && y < CELL - 8) {
+                            inner += b[i]; nInner++;
                         }
                     }
                 }
-                borders[r][c] = bg / Math.max(1, n);
-            }
-        }
-        double[] medianBg = new double[2];
-        for (int p = 0; p < 2; p++) {
-            double[] vals = new double[32];
-            int k = 0;
-            for (int r = 0; r < 8; r++) {
-                for (int c = 0; c < 8; c++) {
-                    if ((r + c) % 2 == p) vals[k++] = borders[r][c];
-                }
-            }
-            java.util.Arrays.sort(vals);
-            medianBg[p] = 0.5 * (vals[15] + vals[16]);
-        }
-        for (int r = 0; r < 8; r++) {
-            for (int c = 0; c < 8; c++) {
-                int base = (r * CELL) * GRID + c * CELL;
-                double bg = medianBg[(r + c) % 2];
-                // bg-48 (sama dengan DARK_DELTA di board_occ.py STB): bidak putih
-                // besar (Ratu) punya fraksi outline gelap ~0,215 sehingga bg-38
-                // dengan ambang dark>0,18 salah membacanya sebagai bidak hitam.
-                int dark = 0, bright = 0;
-                for (int y = 0; y < CELL; y++) {
-                    int row = base + y * GRID;
-                    for (int x = 0; x < CELL; x++) {
-                        double v = g[row + x];
-                        if (v < bg - 48) dark++;
-                        else if (v > bg + 38) bright++;
-                    }
-                }
+                double delta = inner / Math.max(1, nInner) - bg / Math.max(1, nBorder);
+                double edgeMean = edge / cellArea;
                 int sq = r * 8 + c;
-                m.bg[sq] = bg;
-                m.dark[sq] = dark / cellArea;
-                m.bright[sq] = bright / cellArea;
-                m.occ[sq] = m.dark[sq] > 0.18 ? 'B' : (m.bright[sq] > 0.05 ? 'W' : '.');
+                m.bg[sq] = delta;
+                m.dark[sq] = edgeMean;
+                m.bright[sq] = 0;
+                // Sama persis dengan board_occ.occupancy di STB.
+                m.occ[sq] = delta < -45 ? 'B' : (edgeMean > 20 ? 'W' : '.');
             }
         }
         return m;

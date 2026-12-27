@@ -10,8 +10,8 @@ android {
         applicationId "com.fajar.chessagent"
         minSdk 26
         targetSdk 33
-        versionCode 49
-        versionName "1.0.47"
+        versionCode 50
+        versionName "1.0.48"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
