@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.45";
+    public static final String APP_VERSION = "1.0.46";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -53,6 +53,7 @@ public final class AgentController {
     private volatile BoardDetector.Signature prevSig; // frame sebelumnya (deteksi animasi)
     private volatile String stableCandidate = null;
     private volatile int stableCount = 0;
+    private volatile int motionStable = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
     private volatile String pendingSide = null;  // sisi eksplisit dari STB untuk kalibrasi
     private volatile float[] pendingQuad = null; // quad otoritatif ter-normalisasi dari STB
@@ -89,6 +90,7 @@ public final class AgentController {
             prevSig = null;
             stableCandidate = null;
             stableCount = 0;
+            motionStable = 0;
         } catch (Throwable ignored) { } finally { rgba.release(); }
     }
 
@@ -214,6 +216,7 @@ public final class AgentController {
                     c.lastSig = sig;
                     c.stableCandidate = null;
                     c.stableCount = 0;
+                    c.motionStable = 0;
                     c.state = ref;
                     c.awaitingBoard = false;
                 }
@@ -849,6 +852,8 @@ public final class AgentController {
         playRetryStage = 0;
         awaitingBoard = true;
         stableCount = 0;
+        stableCandidate = null;
+        motionStable = 0;
         performPlayGesture(move, this.whiteBottom, false);
     }
 
@@ -960,89 +965,87 @@ public final class AgentController {
             for (float v : motionArr) motion = Math.max(motion, v);
 
             if (awaitingBoard) {
-                // Tunggu animasi berhenti, lalu verifikasi okupansi 64 petak:
-                // langkah kita + (bila sudah masuk) balasan lawan dalam frame yang sama.
-                if (motion < 0.02f) {
-                    stableCount++;
-                    // v1.0.43 memangkas ini ke 2/3 frame → verifikasi sebelum
-                    // animasi selesai → frame 55–60/64 → badai get_fen/resync/
-                    // calibrate/retry (terukur: 0 storm di 1.0.42 vs 5–9 di 1.0.43).
-                    int need = playRetryStage == 1 ? 8 : 4;
-                    if (stableCount >= need) {
-                        ChessRules.Move mv = pendingPlayMove;
-                        float[] chg = BoardDetector.signatureDiff(base, sig);
-                        float chgMax = 0;
-                        for (float v : chg) chgMax = Math.max(chgMax, v);
-                        // Gerbang awal: petak asal & tujuan berubah (overlay hanya ~0.08).
-                        boolean placed = mv != null && chgMax >= 0.15f
-                                && chg[mv.from] > 0.12f && chg[mv.to] > 0.12f;
-                        if (placed) {
-                            ChessRules after = state.copy();
-                            after.apply(mv);
-                            char[] expAfter = BoardDetector.expectedOccupancy(after);
-                            boolean noReply = BoardDetector.occupancyEquals(occ, expAfter);
-                            ChessRules.Move om = noReply ? null
-                                    : uniqueMoveFromOccupancy(after, occ);
-                            if (noReply || om != null) {
-                                char mover = ChessRules.EMPTY;
-                                if (om != null) {
-                                    mover = after.board[om.from];
-                                    after.apply(om);
-                                }
-                                state = after;
-                                awaitingBoard = false;
-                                pendingPlayMove = null;
-                                playRetryStage = 0;
-                                lastSig = sig;
-                                lastOcc = occ;
-                                stableCandidate = null;
-                                stableCount = 0;
-                                send("played", "uci", mv.uci(), "fen", state.toFen(), "ok", "true");
-                                status("Papan sesuai: " + mv.uci().toUpperCase()
-                                        + " (okupansi 64/64)");
-                                if (om != null) {
-                                    if (mover != ChessRules.EMPTY)
-                                        setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
-                                    send("opponent_move", "uci", om.uci(), "fen",
-                                            state.toFen(), "confidence", "1.00");
-                                    status("Terdeteksi langkah lawan: "
-                                            + om.uci().toUpperCase() + " (frame verifikasi, 64/64)");
-                                }
-                            } else {
-                                // 2 ply dalam satu frame tak bisa dijelaskan secara unik:
-                                // jangan serap baseline / jangan tebak; minta FEN otoritatif.
-                                awaitingBoard = false;
-                                pendingPlayMove = null;
-                                playRetryStage = 0;
-                                stableCandidate = null;
-                                stableCount = 0;
-                                status("Verifikasi tak cocok satu langkah/balasan legal (okupansi "
-                                        + BoardDetector.occupancyMatch(occ, after) + "/64) → minta FEN");
-                                requestAuthoritativeFen();
+                // Bukti 64/64 (langkah kita + opsional balasan legal) dievaluasi
+                // tiap frame, TANPA menunggu motion < 0.02: highlight/check pada
+                // papan iQOO membuat motion berdenyut >0,02 sehingga guard lama
+                // menahan konfirmasi 12–15 dtk padahal okupansi sudah 64/64.
+                // Dua frame berurutan dengan bukti identik tetap diperlukan agar
+                // frame animasi tak terkonfirmasi sebagai langkah final.
+                ChessRules.Move mv = pendingPlayMove;
+                float[] chg = BoardDetector.signatureDiff(base, sig);
+                float chgMax = 0;
+                for (float v : chg) chgMax = Math.max(chgMax, v);
+                // Gerbang awal: petak asal & tujuan berubah (overlay hanya ~0.08).
+                boolean placed = mv != null && chgMax >= 0.15f
+                        && chg[mv.from] > 0.12f && chg[mv.to] > 0.12f;
+                if (placed) {
+                    ChessRules after = state.copy();
+                    after.apply(mv);
+                    char[] expAfter = BoardDetector.expectedOccupancy(after);
+                    boolean noReply = BoardDetector.occupancyEquals(occ, expAfter);
+                    ChessRules.Move om = noReply ? null
+                            : uniqueMoveFromOccupancy(after, occ);
+                    if (noReply || om != null) {
+                        String proof = mv.uci() + (om != null ? "/" + om.uci() : "");
+                        if (proof.equals(stableCandidate)) stableCount++;
+                        else { stableCandidate = proof; stableCount = 1; }
+                        if (stableCount >= 2) {
+                            char mover = ChessRules.EMPTY;
+                            if (om != null) {
+                                mover = after.board[om.from];
+                                after.apply(om);
                             }
-                            return;
-                        }
-                        // Orientasi sudah dipastikan dari warna bidak saat kalibrasi;
-                        // membalik orientasi saat retry justru memicu 'played' palsu.
-                        if (mv != null && playRetryStage == 0) {
-                            playRetryStage = 1;
-                            status("Drag " + mv.uci().toUpperCase() + " tak menempel; coba tap-tap");
-                            performPlayGesture(mv, whiteBottom, true);
+                            state = after;
+                            awaitingBoard = false;
+                            pendingPlayMove = null;
+                            playRetryStage = 0;
+                            lastSig = sig;
+                            lastOcc = occ;
+                            stableCandidate = null;
                             stableCount = 0;
-                            return;
+                            motionStable = 0;
+                            send("played", "uci", mv.uci(), "fen", state.toFen(), "ok", "true");
+                            status("Papan sesuai: " + mv.uci().toUpperCase()
+                                    + " (okupansi 64/64)");
+                            if (om != null) {
+                                if (mover != ChessRules.EMPTY)
+                                    setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
+                                send("opponent_move", "uci", om.uci(), "fen",
+                                        state.toFen(), "confidence", "1.00");
+                                status("Terdeteksi langkah lawan: "
+                                        + om.uci().toUpperCase() + " (frame verifikasi, 64/64)");
+                            }
                         }
-                        awaitingBoard = false;
-                        pendingPlayMove = null;
-                        playRetryStage = 0;
-                        lastSig = sig;
-                        lastOcc = occ;
-                        stableCandidate = null;
-                        stableCount = 0;
-                        status("Gestur gagal mengubah papan; minta resync FEN dari STB");
-                        send("desync", "observed", mv != null ? mv.uci() : "");
                         return;
                     }
-                } else stableCount = 0;
+                }
+                // Retry / gagal gestur tetap butuh animasi benar-benar diam
+                // (v1.0.43 memangkas ini ke 2/3 frame → badai get_fen/resync).
+                if (motion < 0.02f) motionStable++;
+                else motionStable = 0;
+                int need = playRetryStage == 1 ? 8 : 4;
+                if (motionStable >= need) {
+                    // Orientasi sudah dipastikan dari warna bidak saat kalibrasi;
+                    // membalik orientasi saat retry justru memicu 'played' palsu.
+                    if (mv != null && playRetryStage == 0) {
+                        playRetryStage = 1;
+                        status("Drag " + mv.uci().toUpperCase() + " tak menempel; coba tap-tap");
+                        performPlayGesture(mv, whiteBottom, true);
+                        motionStable = 0;
+                        return;
+                    }
+                    awaitingBoard = false;
+                    pendingPlayMove = null;
+                    playRetryStage = 0;
+                    lastSig = sig;
+                    lastOcc = occ;
+                    stableCandidate = null;
+                    stableCount = 0;
+                    motionStable = 0;
+                    status("Gestur gagal mengubah papan; minta resync FEN dari STB");
+                    send("desync", "observed", mv != null ? mv.uci() : "");
+                    return;
+                }
                 return;
             }
 
