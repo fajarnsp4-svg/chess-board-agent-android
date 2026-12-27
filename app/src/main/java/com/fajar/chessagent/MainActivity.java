@@ -135,6 +135,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
             else startService(i);
             AgentController.start(this, url, whiteBottom);
+            AgentController.bringChessAppToFront(this);
             if (overlayCheck.isChecked()) {
             OverlayController.show(this,
                     () -> {

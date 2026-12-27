@@ -147,7 +147,40 @@ public final class AgentController {
         }
     }
 
-    /** Auto-kalibrasi setelah jeda singkat agar user sempat membuka app catur. */
+    /** Cari app catur terpasang (Chess.com / Lichess / sejenis) selain agen ini. */
+    public static String findChessPackage(Context ctx) {
+        java.util.List<android.content.pm.PackageInfo> apps =
+                ctx.getPackageManager().getInstalledPackages(0);
+        String fallback = null;
+        for (android.content.pm.PackageInfo p : apps) {
+            String n = p.packageName.toLowerCase();
+            if (n.equals(ctx.getPackageName())) continue;
+            if (n.equals("com.chess") || n.contains("chess.com")) return p.packageName;
+            if (n.contains("lichess")) return p.packageName;
+            if (n.contains("chess") && fallback == null) fallback = p.packageName;
+        }
+        return fallback;
+    }
+
+    /** Bawa app catur ke foreground agar MediaProjection menangkap papan, bukan UI agen. */
+    public static boolean bringChessAppToFront(Context ctx) {
+        String pkg = findChessPackage(ctx);
+        if (pkg == null) {
+            status("App catur tidak ditemukan di daftar paket");
+            return false;
+        }
+        Intent i = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i == null) {
+            status("Tidak ada launcher untuk " + pkg);
+            return false;
+        }
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(i);
+        status("Membuka app catur: " + pkg);
+        return true;
+    }
+
+    /** Buka app catur otomatis, tunggu tampil, lalu auto-kalibrasi dari frame segar. */
     public static void requestAutoCalibrate() {
         AgentController c = instance;
         if (c == null) { status("Agen belum jalan"); return; }
@@ -155,30 +188,35 @@ public final class AgentController {
         c.autoCalBusy = true;
         c.autoCalRequest = false;
         c.lastAutoTry = 0;
-        toast(c.app, "Buka app catur sekarang — auto-kalibrasi dalam 3 detik…");
+        boolean opened = bringChessAppToFront(c.app);
+        toast(c.app, opened
+                ? "Membuka app catur… kalibrasi otomatis dalam 3 detik"
+                : "Buka app catur manual — kalibrasi dalam 3 detik");
         status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
-        ScreenCaptureService.requestFreshPreview();
         MAIN.postDelayed(() -> {
-            try {
-                android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
-                if (bmp == null) {
-                    status("Auto-kalibrasi: belum ada frame tangkap layar");
-                    toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
-                    return;
-                }
-                uploadDebugFrame(c.app, bmp);
-                Mat m = bitmapToRgba(bmp);
+            ScreenCaptureService.requestFreshPreview();
+            MAIN.postDelayed(() -> {
                 try {
-                    autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
-                            c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app));
-                } finally { m.release(); }
-            } catch (Throwable t) {
-                status("Auto-kalibrasi error: " + t.getMessage());
-                toast(c.app, "Auto-kalibrasi error: " + t.getMessage());
-            } finally {
-                c.autoCalBusy = false;
-            }
-        }, 3000);
+                    android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+                    if (bmp == null) {
+                        status("Auto-kalibrasi: belum ada frame tangkap layar");
+                        toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
+                        return;
+                    }
+                    uploadDebugFrame(c.app, bmp);
+                    Mat m = bitmapToRgba(bmp);
+                    try {
+                        autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
+                                c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app));
+                    } finally { m.release(); }
+                } catch (Throwable t) {
+                    status("Auto-kalibrasi error: " + t.getMessage());
+                    toast(c.app, "Auto-kalibrasi error: " + t.getMessage());
+                } finally {
+                    c.autoCalBusy = false;
+                }
+            }, 1200);
+        }, 2200);
     }
 
     /** Kirim frame terakhir ke STB (POST /frame) untuk diagnostik visual deteksi papan. */
