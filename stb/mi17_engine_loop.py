@@ -220,7 +220,7 @@ def main():
                             if (cur["lastRecordedMover"] == cur["cpuSide"]
                                     and cur["lastRecordedUci"]
                                     and cur["moveCount"] > before.get("moveCount", 0)):
-                                post_play(base, cur["lastRecordedUci"], cur["fen"])
+                                post_play(base, cur["lastRecordedUci"])
                                 print("[engine-loop] pembuka CPU -> play %s"
                                       % cur["lastRecordedUci"], flush=True)
                                 break

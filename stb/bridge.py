@@ -280,10 +280,10 @@ class Bridge:
             self.broadcast({"type": "error", "message": reason})
 
     def send_play(self, uci, fen=None, source="external"):
+        # state["fen"] HANYA diubah oleh authoritative_fen / POST /fen yang
+        # dibuktikan okupansi fisik 64/64 — bukan oleh balasan engine/HTTP.
         with self.lock:
             self.state["last_play"] = uci
-            if fen:
-                self.state["fen"] = fen
             target = self.arena
         if target is None:
             print("[bridge] belum ada agen arena terhubung; play", uci, "disimpan", flush=True)
@@ -545,7 +545,10 @@ class Handler(socketserver.BaseRequestHandler):
                 obj = json.loads(body.decode("utf-8") or "{}")
                 uci = obj.get("uci")
                 if uci:
-                    self.server.bridge.send_play(uci, obj.get("fen"), "http")
+                    # FEN dari caller eksternal (mis. WebView Mi 17) TIDAK boleh
+                    # menimpa state otoritatif iQOO; satu-satunya pembaruan FEN
+                    # lewat bukti okupansi fisik 64/64.
+                    self.server.bridge.send_play(uci, None, "http")
                 resp = json.dumps({"ok": bool(uci)}).encode()
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
