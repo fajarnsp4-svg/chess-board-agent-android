@@ -44,12 +44,14 @@ public final class AgentController {
     private volatile boolean awaitingBoard = false; // menunggu papan sesuai state (setelah langkah)
     private volatile String stbUrl;
     private volatile boolean whiteBottom = true;
+    private volatile String agentSide = "b"; // sisi yang dimainkan pengguna/agen (bisa w atau b)
     private volatile BoardDetector.Prototypes protos;
     private volatile BoardDetector.Signature lastSig; // baseline visual untuk deteksi perubahan langkah
     private volatile BoardDetector.Signature prevSig; // frame sebelumnya (deteksi animasi)
     private volatile String stableCandidate = null;
     private volatile int stableCount = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
+    private volatile String pendingSide = null;  // sisi eksplisit dari STB untuk kalibrasi
     private volatile ChessRules.Move pendingPlayMove = null; // langkah yang menunggu verifikasi visual
     private volatile int playRetryStage = 0; // 0=drag, 1=tap-tap, 2=orientasi dibalik
     private volatile boolean autoCalRequest = false;
@@ -65,6 +67,17 @@ public final class AgentController {
         this.app = ctx.getApplicationContext();
         this.stbUrl = url;
         this.whiteBottom = whiteBottom;
+        this.agentSide = whiteBottom ? "w" : "b";
+    }
+
+    /** Perbarui sisi agen dari bukti nyata (orientasi papan / warna bidak yang digerakkan). */
+    private void setAgentSide(String s) {
+        if (!"w".equals(s) && !"b".equals(s)) return;
+        if (!s.equals(agentSide)) {
+            agentSide = s;
+            status("Sisi agen: " + (s.equals("w") ? "Putih" : "Hitam"));
+            send("hello", "fen", currentFen(), "side", agentSide);
+        }
     }
 
     public static void setStatusListener(StatusListener l) {
@@ -359,7 +372,17 @@ public final class AgentController {
             c.autoCalRequest = false;
             c.autoStable = 0;
             c.autoCandidate = null;
-            c.send("hello", "fen", c.state.toFen(), "side", wb ? "w" : "b");
+            // Orientasi papan (atas/bawah) BUKAN sisi yang dimainkan agen.
+            // Sisi diambil dari konfigurasi eksplisit STB, atau dari giliran FEN
+            // saat kalibrasi; bukti final selalu warna bidak yang digerakkan
+            // agen (executePlay) / lawan (opponent_move).
+            String s = c.pendingSide;
+            c.pendingSide = null;
+            if (!"w".equals(s) && !"b".equals(s)) {
+                synchronized (c.lock) { s = String.valueOf(c.state.turn); }
+            }
+            c.agentSide = s;
+            c.send("hello", "fen", c.state.toFen(), "side", c.agentSide);
             status("Auto-kalibrasi OK (" + (wb ? "Putih bawah" : "Hitam bawah")
                     + ", q=" + String.format("%.3f", best.quality) + ")");
             toast(ctx.getApplicationContext(), "Auto-kalibrasi OK ("
@@ -388,7 +411,7 @@ public final class AgentController {
                     if (!running) { webSocket.close(1000, "stop"); return; }
                     status("Terhubung ke STB " + stbUrl);
                     sendRaw("{\"type\":\"hello\",\"fen\":\"" + currentFen() + "\","
-                            + "\"side\":\"" + (whiteBottom ? "w" : "b") + "\"}");
+                            + "\"side\":\"" + agentSide + "\"}");
                     sendRaw("{\"type\":\"get_fen\"}");
                 }
 
@@ -470,7 +493,22 @@ public final class AgentController {
                 case "calibrate": {
                     String fen = o.optString("fen", "");
                     if (!fen.isEmpty()) pendingFen = fen;
+                    String s = o.optString("side", "");
+                    if ("w".equals(s) || "b".equals(s)) {
+                        pendingSide = s;
+                        setAgentSide(s);
+                    }
                     autoCalRequest = true;
+                    break;
+                }
+                case "side": {
+                    String s = o.optString("side", "");
+                    pendingSide = s;
+                    setAgentSide(s);
+                    break;
+                }
+                case "error": {
+                    status("Engine: " + o.optString("message", ""));
                     break;
                 }
                 case "snapshot": {
@@ -505,6 +543,11 @@ public final class AgentController {
             send("error", "message", "accessibility disabled");
             return;
         }
+        // Warna bidak yang agen gerakkan = bukti paling pasti sisi agen
+        // (bisa Putih atau Hitam, terlepas dari orientasi papan di layar).
+        char piece;
+        synchronized (lock) { piece = state.board[move.from]; }
+        if (piece != ChessRules.EMPTY) setAgentSide(ChessRules.isWhite(piece) ? "w" : "b");
         pendingPlayMove = move;
         playRetryStage = 0;
         awaitingBoard = true;
@@ -661,7 +704,13 @@ public final class AgentController {
                             }
                             ChessRules.Move om = bestMove(opp, chg);
                             if (om != null) {
-                                synchronized (lock) { state.apply(om); }
+                                char mover;
+                                synchronized (lock) {
+                                    mover = state.board[om.from];
+                                    state.apply(om);
+                                }
+                                if (mover != ChessRules.EMPTY)
+                                    setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
                                 send("opponent_move", "uci", om.uci(), "fen", state.toFen(),
                                         "confidence", "0.90");
                                 status("Terdeteksi langkah lawan: "
@@ -744,7 +793,13 @@ public final class AgentController {
                 else { stableCandidate = uci; stableCount = 1; }
                 if (stableCount >= 2) {
                     ChessRules.Move m = chosen;
-                    state.apply(m);
+                    char mover;
+                    synchronized (lock) {
+                        mover = state.board[m.from];
+                        state.apply(m);
+                    }
+                    if (mover != ChessRules.EMPTY)
+                        setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
                     lastSig = sig;
                     stableCandidate = null;
                     stableCount = 0;
