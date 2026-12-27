@@ -164,6 +164,36 @@ public final class BoardDetector {
         return f;
     }
 
+    /**
+     * Orientasi papan dari warna bidak, bukan dari kualitas prototipe (yang kebal
+     * terhadap rotasi 180° sehingga tidak bisa membedakan Putih atas/bawah).
+     * Mengembalikan true bila bidak Putih di baris bawah layar.
+     */
+    public static boolean detectWhiteBottom(Mat rgba, float[] quad, double[] outBright) {
+        Mat warped = warp(rgba, quad);
+        try {
+            double[] top = new double[16], bot = new double[16];
+            int ti = 0, bi = 0;
+            for (int r = 0; r < 8; r++) {
+                for (int c = 0; c < 8; c++) {
+                    float[] f = feature(warped, r, c);
+                    double m = 0;
+                    for (int i = 0; i < 144; i++) m += f[i];
+                    m /= 144.0;
+                    if (r < 2) top[ti++] = m;
+                    else if (r >= 6) bot[bi++] = m;
+                }
+            }
+            java.util.Arrays.sort(top, 0, ti);
+            java.util.Arrays.sort(bot, 0, bi);
+            double t = top[ti / 2], b = bot[bi / 2]; // median tahan overlay/toast
+            if (outBright != null) { outBright[0] = t; outBright[1] = b; }
+            return b > t + 0.015;
+        } finally {
+            warped.release();
+        }
+    }
+
     private static int protoIndex(char p, boolean lightSquare) {
         if (p == ChessRules.EMPTY) return lightSquare ? 0 : 1;
         if (p >= 'A' && p <= 'Z') return " PNBRQK".indexOf(p);

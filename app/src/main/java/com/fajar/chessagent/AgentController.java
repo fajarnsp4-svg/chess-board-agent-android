@@ -326,8 +326,14 @@ public final class AgentController {
             float[] logicalB = AgentSettings.logicalCorners(quad, false);
             BoardDetector.Prototypes pW = BoardDetector.learn(frame, logicalW, fen);
             BoardDetector.Prototypes pB = BoardDetector.learn(frame, logicalB, fen);
-            boolean wb = pW.quality <= pB.quality;
+            // Kualitas leave-one-out invarian terhadap rotasi 180°, jadi tidak bisa
+            // menentukan orientasi. Pakai terangnya bidak di 2 baris atas vs bawah.
+            double[] bright = new double[2];
+            boolean wb = BoardDetector.detectWhiteBottom(frame, quad, bright);
             BoardDetector.Prototypes best = wb ? pW : pB;
+            status("Orientasi warna: atas=" + String.format("%.3f", bright[0])
+                    + " bawah=" + String.format("%.3f", bright[1])
+                    + " → " + (wb ? "Putih bawah" : "Hitam bawah"));
             // Deteksi perubahan langkah tidak bergantung template, jadi FEN yang sedikit
             // berbeda (mis. STB belum sinkron satu langkah) tetap boleh dikalibrasi.
             if (best.quality > 0.25f) {
