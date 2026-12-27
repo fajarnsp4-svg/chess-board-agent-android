@@ -115,7 +115,7 @@ public class BoardDetectorMathTest {
                         if (inner && p != ChessRules.EMPTY) {
                             if (Character.isUpperCase(p)) {
                                 b[i] = 180f;
-                                lap[i] = ((x + y) % 2 == 0) ? 40f : -40f;
+                                lap[i] = ((x + y) % 2 == 0) ? 60f : -60f;
                             } else {
                                 b[i] = 100f;
                                 lap[i] = 0f;
