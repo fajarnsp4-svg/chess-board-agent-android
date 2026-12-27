@@ -140,7 +140,14 @@ public final class AgentController {
         AgentController c = instance;
         if (c == null) { status("Agen belum jalan"); return; }
         c.autoCalRequest = true;
+        c.lastAutoTry = 0;
         status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
+        MAIN.post(() -> {
+            try {
+                android.widget.Toast.makeText(c.app,
+                        "Auto-kalibrasi diminta… pastikan papan catur terlihat", android.widget.Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) { }
+        });
     }
 
     /**
