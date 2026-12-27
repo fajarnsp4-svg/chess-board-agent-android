@@ -147,28 +147,38 @@ public final class AgentController {
         }
     }
 
-    /** Auto-kalibrasi langsung dari frame terakhir + minta frame berikutnya sebagai cadangan. */
+    /** Auto-kalibrasi setelah jeda singkat agar user sempat membuka app catur. */
     public static void requestAutoCalibrate() {
         AgentController c = instance;
         if (c == null) { status("Agen belum jalan"); return; }
-        c.autoCalRequest = true;
+        if (c.autoCalBusy) return;
+        c.autoCalBusy = true;
+        c.autoCalRequest = false;
         c.lastAutoTry = 0;
+        toast(c.app, "Buka app catur sekarang — auto-kalibrasi dalam 3 detik…");
         status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
-        android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
-        if (bmp != null) {
-            uploadDebugFrame(c.app, bmp);
-            Mat m = bitmapToRgba(bmp);
+        ScreenCaptureService.requestFreshPreview();
+        MAIN.postDelayed(() -> {
             try {
-                boolean ok = autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
-                        c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app));
-                toast(c.app, ok ? "Auto-kalibrasi BERHASIL" : "Auto-kalibrasi gagal — lihat status/STB");
+                android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+                if (bmp == null) {
+                    status("Auto-kalibrasi: belum ada frame tangkap layar");
+                    toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
+                    return;
+                }
+                uploadDebugFrame(c.app, bmp);
+                Mat m = bitmapToRgba(bmp);
+                try {
+                    autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
+                            c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app));
+                } finally { m.release(); }
             } catch (Throwable t) {
                 status("Auto-kalibrasi error: " + t.getMessage());
                 toast(c.app, "Auto-kalibrasi error: " + t.getMessage());
-            } finally { m.release(); }
-        } else {
-            toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
-        }
+            } finally {
+                c.autoCalBusy = false;
+            }
+        }, 3000);
     }
 
     /** Kirim frame terakhir ke STB (POST /frame) untuk diagnostik visual deteksi papan. */

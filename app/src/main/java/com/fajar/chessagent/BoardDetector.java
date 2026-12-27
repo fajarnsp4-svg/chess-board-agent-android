@@ -91,9 +91,9 @@ public final class BoardDetector {
     }
 
     private static Mat warp(Mat rgba, float[] logicalCorners) {
-        Mat src = new Mat(4, 1, CvType.CV_32F);
+        Mat src = new Mat(4, 1, CvType.CV_32FC2);
         src.put(0, 0, logicalCorners);
-        Mat dst = new Mat(4, 1, CvType.CV_32F);
+        Mat dst = new Mat(4, 1, CvType.CV_32FC2);
         dst.put(0, 0, new float[]{
             0, 0,
             GRID, 0,
@@ -441,7 +441,7 @@ public final class BoardDetector {
 
             float[] best = null;
             double bestScore = 0;
-            double minArea = 0.05 * bw * bh;
+            double minArea = 0.12 * bw * bh;
             for (Mat mask : masks) {
                 List<MatOfPoint> contours = new ArrayList<>();
                 Mat hier = new Mat();
@@ -461,7 +461,7 @@ public final class BoardDetector {
                     convex.release();
                     if (!isConv) continue;
                     float[] q = orderQuad(ap, 1f / baseScale);
-                    if (!validQuad(q, W, H)) continue;
+                    if (!validQuad(q, W, H) || squareness(q) < 0.72) continue;
                     double score = quadArea(q) * squareness(q);
                     if (score > bestScore) { bestScore = score; best = q; }
                 }
@@ -548,6 +548,21 @@ public final class BoardDetector {
 
             float[] refined = refineQuadWithGrid(gray, qSmall, bw, bh);
             float[] q = refined != null ? refined : qSmall;
+            // Papan asli seluruhnya berwarna hangat (semua 64 petak); UI agen tidak.
+            Mat quadMask = new Mat();
+            try {
+                Mat poly = new Mat(4, 1, CvType.CV_32FC2);
+                poly.put(0, 0, new float[]{ q[0], q[1], q[2], q[3],
+                        q[4], q[5], q[6], q[7] });
+                Core.fillConvexPoly(quadMask, poly, new Scalar(255));
+                poly.release();
+                double inside = Core.countNonZero(quadMask);
+                Mat m2 = new Mat();
+                Core.bitwise_and(mask, quadMask, m2);
+                double warmInside = Core.countNonZero(m2);
+                m2.release();
+                if (inside < 100 || warmInside / inside < 0.55) return null;
+            } finally { quadMask.release(); }
             float inv = 1f / baseScale;
             float[] out = new float[8];
             for (int i = 0; i < 8; i++) out[i] = q[i] * inv;
