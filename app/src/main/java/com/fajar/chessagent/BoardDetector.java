@@ -496,7 +496,7 @@ public final class BoardDetector {
             }
         }
         kernel.put(0, 0, k);
-        Mat integral = new Mat(), mean = new Mat(), blocks = new Mat(), corr = new Mat();
+        Mat integral = new Mat(), mean = new Mat(), cropped = new Mat(), blocks = new Mat(), corr = new Mat();
         float bestS = 0, bestX = 0, bestY = 0, bestCoarse = 0;
         try {
             Imgproc.integral(gray, integral, CvType.CV_64F);
@@ -507,12 +507,9 @@ public final class BoardDetector {
                         false, Core.BORDER_CONSTANT);
                 int cols = (bw - s) / s, rows = (bh - s) / s;
                 if (cols < 8 || rows < 8) continue;
-                blocks.create(rows, cols, CvType.CV_32F);
-                for (int j = 0; j < rows; j++) {
-                    for (int i = 0; i < cols; i++) {
-                        blocks.put(j, i, mean.get(s / 2 + i * s, s / 2 + j * s));
-                    }
-                }
+                // Rata-rata tiap blok s x s tanpa Mat.get/put per elemen (rawan null).
+                cropped = mean.submat(new Rect(s / 2, s / 2, cols * s, rows * s));
+                Imgproc.resize(cropped, blocks, new Size(cols, rows), 0, 0, Imgproc.INTER_AREA);
                 Imgproc.matchTemplate(blocks, kernel, corr, Imgproc.TM_CCORR);
                 Core.MinMaxLocResult mm = Core.minMaxLoc(corr);
                 double mn = mm.minVal, mx = mm.maxVal;
@@ -569,10 +566,10 @@ public final class BoardDetector {
                         for (int c = 0; c < 8; c++) {
                             int ix = Math.min(bw - si, Math.max(0, (int) Math.round(x0 + c * s)));
                             int iy = Math.min(bh - si, Math.max(0, (int) Math.round(y0 + r * s)));
-                            double m = (integral.get(iy + si, ix + si)[0]
-                                    - integral.get(iy, ix + si)[0]
-                                    - integral.get(iy + si, ix)[0]
-                                    + integral.get(iy, ix)[0]) / (si * si);
+                            double m = (integralAt(integral, iy + si, ix + si)
+                                    - integralAt(integral, iy, ix + si)
+                                    - integralAt(integral, iy + si, ix)
+                                    + integralAt(integral, iy, ix)) / (si * si);
                             chk += ((r + c) % 2 == 0) ? m : -m;
                         }
                     }
@@ -786,6 +783,11 @@ public final class BoardDetector {
             s += q[i * 2] * q[j * 2 + 1] - q[j * 2] * q[i * 2 + 1];
         }
         return Math.abs(s) * 0.5;
+    }
+
+    private static double integralAt(Mat integral, int y, int x) {
+        double[] v = integral.get(y, x);
+        return v != null && v.length > 0 ? v[0] : 0;
     }
 
     private static double squareness(float[] q) {
