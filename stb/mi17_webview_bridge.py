@@ -241,10 +241,17 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
     return cmd_state(c)
 
 
-def cmd_cpu_move(c, timeout=20):
-    """Jalankan Stockfish di WebView saat giliran cpuSide (tanpa feed lawan)."""
+def cmd_cpu_move(c, timeout=20, start=True, base_fen=None):
+    """Jalankan/lanjutkan menunggu Stockfish di WebView saat giliran cpuSide.
+
+    `start=False` = JANGAN memanggil cpuMove() lagi (cpuMove() memanggil
+    sfCancel() → membatalkan pencarian yang sedang berjalan!). Dipakai untuk
+    menunggu hasil pencarian yang sudah dimulai tanpa mengulangnya.
+    """
     before = cmd_state(c)
-    c.eval("(()=>{ if(typeof cpuMove==='function') cpuMove(); return true; })()")
+    if start:
+        c.eval("(()=>{ if(typeof cpuMove==='function') cpuMove(); return true; })()")
+    ref = base_fen or before["fen"]
     deadline = time.time() + timeout
     st = before
     while time.time() < deadline:
@@ -252,8 +259,7 @@ def cmd_cpu_move(c, timeout=20):
         st = cmd_state(c)
         if (st["lastRecordedMover"] == st["cpuSide"]
                 and st["lastRecordedUci"]
-                and (st["moveCount"] > before.get("moveCount", 0)
-                     or st["fen"] != before["fen"])):
+                and (st["fen"] != ref or st["moveCount"] > before.get("moveCount", 0))):
             return {"bestmove": st["lastRecordedUci"], "fen": st["fen"], "state": st}
         if st["gameOver"]:
             return {"bestmove": None, "fen": st["fen"], "gameOver": True, "state": st}

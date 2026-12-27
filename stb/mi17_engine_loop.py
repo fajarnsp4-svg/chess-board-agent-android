@@ -112,7 +112,7 @@ def main():
     ap.add_argument("--cdp-port", type=int, default=9233)
     ap.add_argument("--bridge", default="http://127.0.0.1:8765")
     ap.add_argument("--launch", action="store_true")
-    ap.add_argument("--timeout", type=int, default=25)
+    ap.add_argument("--timeout", type=int, default=90)
     args = ap.parse_args()
     base = args.bridge.rstrip("/")
     target = args.adb
@@ -139,7 +139,12 @@ def main():
             c = None
         configured_side = None
 
-    last_sent = None  # (uci, fen, waktu) — cegah badai gestur untuk bestmove sama
+    # Satu bestmove per posisi: Stockfish TIDAK dijalankan ulang selama kita
+    # menunggu agen mengeksekusi / mengulang gestur yang sama.
+    # pending_play = (fen_placement, uci, waktu_kirim, jumlah_percobaan)
+    pending_play = None
+    paused_fen = None  # posisi yang gesturnya gagal 3x → berhenti, tak loop
+    search_for = None  # posisi yang cpuMove() sudah dipanggil (jangan restart search)
     try:
         while True:
             try:
@@ -156,7 +161,41 @@ def main():
             if side not in ("w", "b"):
                 time.sleep(0.35)
                 continue
+            placement = fen.split()[0] if fen else ""
             webview_side = "b" if side == "w" else "w"
+
+            # Posisi berubah → reset state percobaan untuk posisi lama.
+            if pending_play and pending_play[0] != placement:
+                pending_play = None
+                paused_fen = None
+            if search_for and search_for != placement:
+                search_for = None
+            if paused_fen and same_position(fen, paused_fen):
+                time.sleep(1)
+                continue
+
+            # Sudah ada bestmove untuk posisi ini: tunggu hasil gestur, atau
+            # ulangi kirim maksimal 3 kali dengan jeda; jangan jalankan Stockfish lagi.
+            if pending_play and pending_play[0] == placement:
+                _, bm, ts, tries = pending_play
+                if time.time() - ts < 18:
+                    time.sleep(0.35)
+                    continue
+                if tries >= 3:
+                    paused_fen = fen
+                    print("[engine-loop] STOP: gestur %s gagal %d kali pada %s; "
+                          "tahan loop, tunggu resync/intervensi"
+                          % (bm, tries, fen), flush=True)
+                    time.sleep(1)
+                    continue
+                now_st = get_state(base)
+                if same_position(now_st.get("fen"), fen):
+                    post_play(base, bm)
+                    pending_play = (placement, bm, time.time(), tries + 1)
+                    print("[engine-loop] ulang play %s (percobaan %d/3)"
+                          % (bm, tries + 1), flush=True)
+                time.sleep(0.35)
+                continue
 
             try:
                 cl = cdp()
@@ -215,30 +254,44 @@ def main():
                     last_opponent = opp
 
                 if cur["turn"] == cur["cpuSide"]:
-                    # Agen yang harus jalan: jalankan Stockfish dari FEN terverifikasi,
-                    # lalu teruskan bestmove ke iQOO.
+                    # Agen yang harus jalan: jalankan Stockfish SATU kali dari FEN
+                    # terverifikasi, lalu teruskan bestmove ke iQOO.
                     prev_fg = ensure_foreground(target, PKG)
                     try:
-                        out = cmd_cpu_move(cl, args.timeout)
+                        start = (search_for != placement)
+                        search_for = placement
+                        try:
+                            out = cmd_cpu_move(cl, args.timeout, start=start,
+                                               base_fen=fen)
+                        except TimeoutError as e:
+                            # Pencarian masih berjalan: JANGAN panggil cpuMove()
+                            # lagi (ia memanggil sfCancel() → loop tak berujung).
+                            print("[engine-loop] %s; lanjut tunggu tanpa restart"
+                                  % e, flush=True)
+                            continue
                         bm = out.get("bestmove")
                         if bm:
-                            # Bestmove hanya sah bila FEN iQOO tidak berubah selama
-                            # Stockfish berpikir; jika berubah, buang dan sinkron ulang.
+                            # cmd_cpu_move sudah MEMAINKAN bm di WebView, jadi
+                            # out["fen"] HARUS = FEN iQOO + bm (bukan FEN sebelum).
+                            exp = chess.Board(fen)
+                            try:
+                                exp.push(chess.Move.from_uci(bm))
+                            except ValueError:
+                                print("[engine-loop] bestmove ilegal:", bm, flush=True)
+                                time.sleep(1)
+                                continue
                             now_st = get_state(base)
-                            if same_position(now_st.get("fen"), out.get("fen")) \
-                                    and same_position(fen, out.get("fen")):
-                                throttled = (last_sent is not None
-                                             and bm == last_sent[0]
-                                             and same_position(fen, last_sent[1])
-                                             and time.time() - last_sent[2] < 12)
-                                if not throttled:
-                                    post_play(base, bm)
-                                    last_sent = (bm, fen, time.time())
-                                    print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
-                                          % (bm, out.get("fen")), flush=True)
+                            if (same_position(now_st.get("fen"), fen)
+                                    and same_position(out.get("fen"), exp.fen())):
+                                post_play(base, bm)
+                                pending_play = (placement, bm, time.time(), 1)
+                                print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
+                                      % (bm, out.get("fen")), flush=True)
                             else:
-                                print("[engine-loop] FEN berubah saat berpikir; buang %s"
-                                      % bm, flush=True)
+                                print("[engine-loop] bestmove %s tak sah: WebView %s, "
+                                      "diharapkan %s, bridge %s"
+                                      % (bm, out.get("fen"), exp.fen(),
+                                         now_st.get("fen")), flush=True)
                         else:
                             print("[engine-loop] game over", flush=True)
                     finally:
