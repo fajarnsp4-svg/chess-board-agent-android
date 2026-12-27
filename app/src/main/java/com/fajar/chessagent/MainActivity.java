@@ -50,8 +50,8 @@ public final class MainActivity extends Activity implements AgentController.Stat
                 return;
             }
             Toast.makeText(this,
-                    "Buka dulu aplikasi catur, lalu tekan tombol mengambang 'Kalibrasi 4 sudut' "
-                            + "atau 'Auto-kalibrasi' di pojok kanan atas", Toast.LENGTH_LONG).show();
+                    "Buka dulu aplikasi catur (biarkan papan terlihat), lalu tekan tombol mengambang 'Kalibrasi 4 sudut' di pojok kanan atas. "
+                            + "Jangan dari layar ini, karena akan menangkap layar agen.", Toast.LENGTH_LONG).show();
         });
         findViewById(R.id.btnStop).setOnClickListener(v -> {
             AgentController.stop();
@@ -133,14 +133,24 @@ public final class MainActivity extends Activity implements AgentController.Stat
             else startService(i);
             AgentController.start(this, url, whiteBottom);
             if (overlayCheck.isChecked()) {
-                OverlayController.show(this,
-                        () -> startActivity(new Intent(this, CalibrationActivity.class)),
-                        AgentController::requestAutoCalibrate,
-                        () -> {
-                            AgentController.stop();
-                            stopService(new Intent(this, ScreenCaptureService.class));
-                        });
-            }
+            OverlayController.show(this,
+                    () -> {
+                        // Bekukan frame papan catur yang sedang terlihat, lalu buka overlay kalibrasi (tanpa ganti Activity)
+                        OverlayController.hide();
+                        ScreenCaptureService.requestFreshPreview();
+                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                            ScreenCaptureService.frozenFrame = ScreenCaptureService.lastFrame;
+                            ScreenCaptureService.frozenFrameFullW = ScreenCaptureService.lastFrameFullW;
+                            ScreenCaptureService.frozenFrameFullH = ScreenCaptureService.lastFrameFullH;
+                            CalibrationOverlay.show(MainActivity.this);
+                        }, 900);
+                    },
+                    AgentController::requestAutoCalibrate,
+                    () -> {
+                        AgentController.stop();
+                        stopService(new Intent(this, ScreenCaptureService.class));
+                    });
+        }
         }
     }
 

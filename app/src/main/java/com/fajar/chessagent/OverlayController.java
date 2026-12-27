@@ -14,11 +14,30 @@ import android.widget.LinearLayout;
 /** Tombol mengambang kecil (SYSTEM_ALERT_WINDOW) agar bisa kalibrasi/stop tanpa menutup app catur. */
 public final class OverlayController {
     private static View view;
+    private static Context appCtx;
+    private static Runnable onCalibrateStored;
+    private static Runnable onAutoStored;
+    private static Runnable onStopStored;
 
     private OverlayController() {}
 
     public static boolean show(Context ctx, Runnable onCalibrate, Runnable onAuto, Runnable onStop) {
+        appCtx = ctx.getApplicationContext();
+        onCalibrateStored = onCalibrate;
+        onAutoStored = onAuto;
+        onStopStored = onStop;
+        return showInternal();
+    }
+
+    public static void showStored() {
+        if (appCtx == null || onCalibrateStored == null) return;
+        showInternal();
+    }
+
+    private static boolean showInternal() {
         hide();
+        final Context ctx = appCtx;
+        if (ctx == null) return false;
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(ctx)) return false;
         WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
         LinearLayout box = new LinearLayout(ctx);
@@ -30,21 +49,21 @@ public final class OverlayController {
         auto.setText("Auto-kalibrasi");
         auto.setTextColor(Color.WHITE);
         auto.setBackgroundColor(Color.rgb(40, 130, 90));
-        auto.setOnClickListener(v -> onAuto.run());
+        auto.setOnClickListener(v -> { if (onAutoStored != null) onAutoStored.run(); });
         box.addView(auto);
 
         Button cal = new Button(ctx);
         cal.setText("Kalibrasi 4 sudut");
         cal.setTextColor(Color.WHITE);
         cal.setBackgroundColor(Color.rgb(45, 95, 160));
-        cal.setOnClickListener(v -> onCalibrate.run());
+        cal.setOnClickListener(v -> { if (onCalibrateStored != null) onCalibrateStored.run(); });
         box.addView(cal);
 
         Button stop = new Button(ctx);
         stop.setText("Stop agen");
         stop.setTextColor(Color.WHITE);
         stop.setBackgroundColor(Color.rgb(150, 55, 55));
-        stop.setOnClickListener(v -> onStop.run());
+        stop.setOnClickListener(v -> { if (onStopStored != null) onStopStored.run(); });
         box.addView(stop);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(

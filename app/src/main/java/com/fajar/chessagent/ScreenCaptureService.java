@@ -37,6 +37,9 @@ public final class ScreenCaptureService extends Service {
 
     /** Frame terakhir (downscale untuk kalibrasi), diakses dari CalibrationActivity. */
     public static volatile Bitmap lastFrame = null;
+    /** Frame beku untuk kalibrasi (diambil saat tombol kalibrasi ditekan, agar tidak tertimpa frame layar agen). */
+    public static volatile Bitmap frozenFrame = null;
+    public static volatile int frozenFrameFullW = 0, frozenFrameFullH = 0;
     /** Berubah tiap kali lastFrame diperbarui; dipakai untuk menunggu frame segar. */
     public static volatile long previewSeq = 0;
     /** Ukuran frame penuh sebelum downscale (untuk memetakan hasil auto-detect ke lastFrame). */
