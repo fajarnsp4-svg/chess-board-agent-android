@@ -72,7 +72,7 @@ public final class AgentController {
     public static void status(String s) {
         final String msg = "[" + java.text.SimpleDateFormat.getInstance().format(new java.util.Date()) + "] " + s;
         AgentController c = instance;
-        if (c != null && c.running && s.contains("kalibrasi")) {
+        if (c != null && c.running) {
             c.send("status", "message", s);
         }
         MAIN.post(() -> {
@@ -147,19 +147,53 @@ public final class AgentController {
         }
     }
 
-    /** Minta auto-kalibrasi pada frame berikutnya (dipanggil dari tombol overlay/UI). */
+    /** Auto-kalibrasi langsung dari frame terakhir + minta frame berikutnya sebagai cadangan. */
     public static void requestAutoCalibrate() {
         AgentController c = instance;
         if (c == null) { status("Agen belum jalan"); return; }
         c.autoCalRequest = true;
         c.lastAutoTry = 0;
         status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
+        android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+        if (bmp != null) {
+            Mat m = bitmapToRgba(bmp);
+            try {
+                boolean ok = autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
+                        c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app));
+                toast(c.app, ok ? "Auto-kalibrasi BERHASIL" : "Auto-kalibrasi gagal — lihat status/STB");
+            } catch (Throwable t) {
+                status("Auto-kalibrasi error: " + t.getMessage());
+                toast(c.app, "Auto-kalibrasi error: " + t.getMessage());
+            } finally { m.release(); }
+        } else {
+            toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
+        }
+    }
+
+    private static void toast(Context ctx, String msg) {
         MAIN.post(() -> {
             try {
-                android.widget.Toast.makeText(c.app,
-                        "Auto-kalibrasi diminta… pastikan papan catur terlihat", android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(ctx.getApplicationContext(), msg,
+                        android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable ignored) { }
         });
+    }
+
+    private static Mat bitmapToRgba(android.graphics.Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        byte[] rgba = new byte[w * h * 4];
+        for (int i = 0; i < px.length; i++) {
+            int p = px[i];
+            rgba[i * 4] = (byte) ((p >> 16) & 0xff);
+            rgba[i * 4 + 1] = (byte) ((p >> 8) & 0xff);
+            rgba[i * 4 + 2] = (byte) (p & 0xff);
+            rgba[i * 4 + 3] = (byte) ((p >> 24) & 0xff);
+        }
+        Mat m = new Mat(h, w, org.opencv.core.CvType.CV_8UC4);
+        m.put(0, 0, rgba);
+        return m;
     }
 
     /**
@@ -173,8 +207,7 @@ public final class AgentController {
         float[] quad = BoardDetector.findBoardCorners(frame);
         if (quad == null) {
             status("Auto-kalibrasi: papan tidak terdeteksi (pakai kalibrasi manual 4 sudut)");
-            MAIN.post(() -> { try { android.widget.Toast.makeText(ctx.getApplicationContext(),
-                    "Papan tidak terdeteksi. Tampilkan papan penuh lalu coba lagi.", android.widget.Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {} });
+            toast(ctx.getApplicationContext(), "Auto-kalibrasi: papan tidak terdeteksi");
             return false;
         }
         try {
@@ -189,6 +222,8 @@ public final class AgentController {
             if (best.quality > 0.25f) {
                 status("Auto-kalibrasi: FEN tidak cocok dengan papan (q=" + String.format("%.3f", best.quality)
                         + "); cek FEN / kalibrasi manual");
+                toast(ctx.getApplicationContext(), "Auto-kalibrasi: FEN tidak cocok (q="
+                        + String.format("%.3f", best.quality) + ")");
                 return false;
             }
             BoardDetector.Signature sig = BoardDetector.frameSignature(frame, wb ? logicalW : logicalB);
@@ -210,9 +245,12 @@ public final class AgentController {
             c.send("hello", "fen", c.state.toFen(), "side", wb ? "w" : "b");
             status("Auto-kalibrasi OK (" + (wb ? "Putih bawah" : "Hitam bawah")
                     + ", q=" + String.format("%.3f", best.quality) + ")");
+            toast(ctx.getApplicationContext(), "Auto-kalibrasi OK ("
+                    + (wb ? "Putih bawah" : "Hitam bawah") + ")");
             return true;
         } catch (Throwable t) {
             status("Auto-kalibrasi gagal: " + t.getMessage());
+            toast(ctx.getApplicationContext(), "Auto-kalibrasi gagal: " + t.getMessage());
             return false;
         }
     }
