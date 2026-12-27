@@ -91,22 +91,18 @@ public final class BoardDetector {
     }
 
     private static Mat warp(Mat rgba, float[] logicalCorners) {
-        return warp(rgba, logicalCorners, GRID);
-    }
-
-    private static Mat warp(Mat rgba, float[] corners, int size) {
         Mat src = new Mat(4, 1, CvType.CV_32FC2);
-        src.put(0, 0, corners);
+        src.put(0, 0, logicalCorners);
         Mat dst = new Mat(4, 1, CvType.CV_32FC2);
         dst.put(0, 0, new float[]{
             0, 0,
-            size, 0,
-            size, size,
-            0, size
+            GRID, 0,
+            GRID, GRID,
+            0, GRID
         });
         Mat h = Imgproc.getPerspectiveTransform(src, dst);
         Mat out = new Mat();
-        Imgproc.warpPerspective(rgba, out, h, new Size(size, size), Imgproc.INTER_LINEAR);
+        Imgproc.warpPerspective(rgba, out, h, new Size(GRID, GRID), Imgproc.INTER_LINEAR);
         src.release(); dst.release(); h.release();
         return out;
     }
@@ -233,175 +229,6 @@ public final class BoardDetector {
             }
         }
         return out;
-    }
-
-    /**
-     * Penyelarasan sudut papan secara deterministik terhadap FEN yang diketahui.
-     * findBoardCorners bisa meleset ~1% sehingga pita tepi 3 px ikut terpotong
-     * dan okupansi turun drastis (mis. 41/64). Di sini satu-satunya kriteria
-     * adalah bukti eksak seluruh 64 petak ('.'/'W'/'B') — tanpa ambang atau
-     * tebakan: cari jendela [offset, ukuran] di sekitar quad terdeteksi yang
-     * menghasilkan kecocokan 64/64 untuk salah satu orientasi.
-     */
-    public static class Alignment {
-        public final float[] quad;      // [TL,TR,BR,BL] layar, sudah diselaraskan
-        public final boolean whiteBottom;
-        public final int match;
-
-        Alignment(float[] q, boolean wb, int m) {
-            quad = q; whiteBottom = wb; match = m;
-        }
-    }
-
-    /**
-     * Petakan jendela persegi [ox,oy,ox+size,oy+size] dari ruang warp ke layar
-     * memakai homografi 3x3 row-major (9 double). Murni matematika, tanpa OpenCV,
-     * sehingga bisa diuji di unit test CI.
-     */
-    public static float[] mapQuad(double[] h, double ox, double oy, double size) {
-        double[][] pts = {
-            {ox, oy},
-            {ox + size, oy},
-            {ox + size, oy + size},
-            {ox, oy + size}
-        };
-        float[] q = new float[8];
-        for (int i = 0; i < 4; i++) {
-            double x = pts[i][0], y = pts[i][1];
-            double w = h[6] * x + h[7] * y + h[8];
-            q[i * 2] = (float) ((h[0] * x + h[1] * y + h[2]) / w);
-            q[i * 2 + 1] = (float) ((h[3] * x + h[4] * y + h[5]) / w);
-        }
-        return q;
-    }
-
-    public static Alignment alignQuad(Mat rgba, float[] approx, ChessRules ref) {
-        char[] exp = expectedOccupancy(ref);
-        float cx = 0, cy = 0;
-        for (int i = 0; i < 8; i += 2) { cx += approx[i]; cy += approx[i + 1]; }
-        cx /= 4; cy /= 4;
-        float[] outer = new float[8];
-        for (int i = 0; i < 8; i += 2) {
-            outer[i] = cx + (approx[i] - cx) * 1.12f;
-            outer[i + 1] = cy + (approx[i + 1] - cy) * 1.12f;
-        }
-        int PAD = 72, S = GRID + PAD;
-        Mat big = warp(rgba, outer, S);
-        Mat bigGray8 = new Mat(), bigGray = new Mat();
-        Imgproc.cvtColor(big, bigGray8, Imgproc.COLOR_RGBA2GRAY);
-        bigGray8.convertTo(bigGray, CvType.CV_32F);
-        Mat src = new Mat(4, 1, CvType.CV_32FC2);
-        src.put(0, 0, outer);
-        Mat dst = new Mat(4, 1, CvType.CV_32FC2);
-        dst.put(0, 0, new float[]{0, 0, S, 0, S, S, 0, S});
-        Mat h = Imgproc.getPerspectiveTransform(dst, src);
-        Mat inv = h.inv();
-        if (inv.empty()) {
-            h.release(); src.release(); dst.release();
-            big.release(); bigGray8.release(); bigGray.release();
-            return new Alignment(approx, true, 0);
-        }
-        // Petakan quad terdeteksi ke ruang `big` untuk mencari secara lokal
-        // (bukan brute-force seluruh citra): penyelarasan hanya perlu koreksi
-        // beberapa piksel akibat drift findBoardCorners ~1%.
-        Mat quadIn = new Mat(4, 1, CvType.CV_32FC2);
-        quadIn.put(0, 0, approx);
-        Mat quadBig = new Mat();
-        Core.perspectiveTransform(quadIn, quadBig, inv);
-        float[] ab = new float[8];
-        quadBig.get(0, 0, ab);
-        quadIn.release(); quadBig.release();
-        int ox0 = (int) Math.round((ab[0] + ab[6]) / 2f);
-        int oy0 = (int) Math.round((ab[1] + ab[3]) / 2f);
-        int size0 = (int) Math.round(((ab[2] + ab[4]) - (ab[0] + ab[6])) / 2f);
-
-        // Kandidat terurut dari paling dekat ke quad terdeteksi (deterministik).
-        int n = 0;
-        int[][] cand = new int[7 * 9 * 9][4]; // [size, ox, oy, cost]
-        for (int ds = -12; ds <= 12; ds += 4) {
-            int size = size0 + ds;
-            if (size < GRID - 40 || size > S) continue;
-            int lim = S - size;
-            for (int dy = -16; dy <= 16; dy += 4) {
-                int oy = oy0 + dy;
-                if (oy < 0 || oy > lim) continue;
-                for (int dx = -16; dx <= 16; dx += 4) {
-                    int ox = ox0 + dx;
-                    if (ox < 0 || ox > lim) continue;
-                    cand[n][0] = size; cand[n][1] = ox; cand[n][2] = oy;
-                    cand[n][3] = Math.abs(ds) + Math.abs(dx) + Math.abs(dy);
-                    n++;
-                }
-            }
-        }
-        for (int i = 1; i < n; i++) {
-            int[] key = cand[i];
-            int j = i - 1;
-            while (j >= 0 && cand[j][3] > key[3]) {
-                cand[j + 1] = cand[j]; j--;
-            }
-            cand[j + 1] = key;
-        }
-
-        // `h` memetakan koordinat big → layar, `inv` layar → big. Salin kedua
-        // matriks SEBELUM dilepas: Mat.get pada Mat yang sudah di-release
-        // mengembalikan null → "Attempt to read from null array".
-        double[] hb = new double[9], hi = new double[9];
-        for (int r = 0; r < 3; r++) {
-            double[] rh = h.get(r, 0);
-            double[] ri = inv.get(r, 0);
-            System.arraycopy(rh, 0, hb, r * 3, 3);
-            System.arraycopy(ri, 0, hi, r * 3, 3);
-        }
-        int bestScore = -1, bestOx = ox0, bestOy = oy0, bestSize = GRID;
-        boolean bestWb = true;
-        long deadline = System.currentTimeMillis() + 2500;
-        float[] buf = new float[GRID * GRID];
-        try {
-            for (int k = 0; k < n; k++) {
-                if (System.currentTimeMillis() > deadline) break;
-                int size = cand[k][0], ox = cand[k][1], oy = cand[k][2];
-                Mat win = new Mat(bigGray, new Rect(ox, oy, size, size));
-                Mat std = new Mat();
-                try {
-                    if (size != GRID) {
-                        Imgproc.resize(win, std, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
-                    } else {
-                        win.copyTo(std); //连续 buffer, aman untuk get(0,0,buf)
-                    }
-                    std.get(0, 0, buf);
-                    char[] occW = occFromGray(buf);
-                    int sw = 0, sb = 0;
-                    for (int i = 0; i < 64; i++) {
-                        if (occW[i] == exp[i]) sw++;
-                        if (occW[63 - i] == exp[i]) sb++;
-                    }
-                    int sc = Math.max(sw, sb);
-                    if (sc > bestScore) {
-                        bestScore = sc; bestWb = sw >= sb;
-                        bestOx = ox; bestOy = oy; bestSize = size;
-                        if (sc == 64) break;
-                    }
-                } finally {
-                    std.release();
-                    win.release();
-                }
-            }
-        } finally {
-            big.release(); bigGray8.release(); bigGray.release();
-            src.release(); dst.release(); h.release(); inv.release();
-        }
-        // Petakan jendela terbaik (koordinat big) ke layar dengan `h` (big → layar).
-        float[] q = mapQuad(hb, bestOx, bestOy, bestSize);
-        // Gerbang verifikasi: okupansi dari quad layar final (bukan dari jendela
-        // `big`) harus 64/64 terhadap FEN. Mencegah quad salah diterima diam-diam.
-        float[] logical = bestWb ? q : new float[]{
-            q[4], q[5], q[6], q[7], q[0], q[1], q[2], q[3]
-        };
-        char[] verify = occupancy(rgba, logical);
-        int vm = 0;
-        for (int i = 0; i < 64; i++) if (verify[i] == exp[i]) vm++;
-        return new Alignment(q, bestWb, vm);
     }
 
     /** Kelas okupansi ('.'/'W'/'B') dari satu bidak ChessRules. */
@@ -578,41 +405,51 @@ public final class BoardDetector {
         if (!init()) throw new IllegalStateException("OpenCV gagal dimuat");
         Signature s = new Signature(rgba.width(), rgba.height());
         Mat warped = warp(rgba, logicalCorners);
+        Mat small = new Mat();
+        Mat smallGray8 = new Mat();
+        Mat smallF = new Mat();
         try {
-            Mat small = new Mat();
             Imgproc.resize(warped, small, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
+            Imgproc.cvtColor(small, smallGray8, Imgproc.COLOR_RGBA2GRAY);
+            small.convertTo(smallF, CvType.CV_32F);
+            float[] rgba = new float[GRID * GRID * 4];
+            smallF.get(0, 0, rgba);
+            Mat g8 = new Mat(), g8f = new Mat();
             try {
                 for (int r = 0; r < 8; r++) {
                     for (int c = 0; c < 8; c++) {
                         float[] f = s.cell[r * 8 + c];
-                        Mat sub = new Mat(small, new Rect(c * CELL, r * CELL, CELL, CELL));
-                        Mat g = new Mat();
-                        Imgproc.cvtColor(sub, g, Imgproc.COLOR_RGBA2GRAY);
-                        Mat g8 = new Mat();
-                        Imgproc.resize(g, g8, new Size(8, 8), 0, 0, Imgproc.INTER_AREA);
-                        double mean = 0;
-                        for (int y = 0; y < 8; y++) {
-                            for (int x = 0; x < 8; x++) mean += g8.get(y, x)[0];
-                        }
-                        mean /= 64.0;
-                        for (int y = 0; y < 8; y++) {
-                            for (int x = 0; x < 8; x++) f[y * 8 + x] = (float) ((g8.get(y, x)[0] - mean) / 100.0);
-                        }
-                        double dr = 0, dg = 0, db = 0;
-                        for (int y = 4; y < CELL; y += 8) {
-                            for (int x = 4; x < CELL; x += 8) {
-                                double[] p = sub.get(y, x);
-                                dr += p[0]; dg += p[1]; db += p[2];
+                        Mat sub = new Mat(smallGray8, new Rect(c * CELL, r * CELL, CELL, CELL));
+                        try {
+                            Imgproc.resize(sub, g8, new Size(8, 8), 0, 0, Imgproc.INTER_AREA);
+                            g8.convertTo(g8f, CvType.CV_32F);
+                            float[] gbuf = new float[64];
+                            g8f.get(0, 0, gbuf);
+                            double mean = 0;
+                            for (float v : gbuf) mean += v;
+                            mean /= 64.0;
+                            for (int i = 0; i < 64; i++) f[i] = (float) ((gbuf[i] - mean) / 100.0);
+                            double dr = 0, dg = 0, db = 0;
+                            for (int y = 4; y < CELL; y += 8) {
+                                for (int x = 4; x < CELL; x += 8) {
+                                    int base = ((r * CELL + y) * GRID + (c * CELL + x)) * 4;
+                                    dr += rgba[base]; dg += rgba[base + 1]; db += rgba[base + 2];
+                                }
                             }
+                            f[64] = (float) ((dr - dg) / 36.0 / 255.0);
+                            f[65] = (float) ((dg - db) / 36.0 / 255.0);
+                            f[66] = (float) (mean / 255.0);
+                        } finally {
+                            sub.release();
                         }
-                        f[64] = (float) ((dr - dg) / 36.0 / 255.0);
-                        f[65] = (float) ((dg - db) / 36.0 / 255.0);
-                        f[66] = (float) (mean / 255.0);
-                        sub.release(); g.release(); g8.release();
                     }
                 }
-            } finally { small.release(); }
-        } finally { warped.release(); }
+            } finally {
+                g8.release(); g8f.release();
+            }
+        } finally {
+            small.release(); smallGray8.release(); smallF.release(); warped.release();
+        }
         return s;
     }
 

@@ -50,17 +50,16 @@ public final class AgentController {
     private volatile int stableCount = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
     private volatile String pendingSide = null;  // sisi eksplisit dari STB untuk kalibrasi
+    private volatile float[] pendingQuad = null; // quad otoritatif ter-normalisasi dari STB
     private volatile ChessRules.Move pendingPlayMove = null; // langkah yang menunggu verifikasi visual
     private volatile int playRetryStage = 0; // 0=drag, 1=tap-tap, 2=orientasi dibalik
     private volatile boolean autoCalRequest = false;
     private volatile boolean autoCalBusy = false;
+    private long lastAutoTry = 0;
     private final Object lock = new Object();
     private ChessRules state = ChessRules.start();
     private long lastStatusAt = 0;
     private long lastFenCheckAt = 0;
-    private long lastAutoTry = 0;
-    private float[] autoCandidate = null;
-    private int autoStable = 0;
 
     private AgentController(Context ctx, String url, boolean whiteBottom) {
         this.app = ctx.getApplicationContext();
@@ -96,7 +95,8 @@ public final class AgentController {
     /** Kirim identitas lengkap ke STB: FEN, sisi agen, dan orientasi papan (warna di bawah). */
     private void sendHello() {
         send("hello", "fen", currentFen(), "side", agentSide,
-                "viewSide", whiteBottom ? "w" : "b");
+                "viewSide", whiteBottom ? "w" : "b",
+                "calibrated", String.valueOf(AgentSettings.hasCalibration(app)));
     }
 
     /** Perbarui sisi agen dari bukti nyata (warna bidak yang digerakkan / dilawan). */
@@ -165,30 +165,40 @@ public final class AgentController {
         if (c != null && c.running) c.processFrame(rgba, w, h);
     }
 
-    /** Kalibrasi ulang dari frame statis + FEN posisi saat frame itu diambil. */
+    /** Kalibrasi manual dari 4 sudut + FEN: bukti eksak 64/64 pada satu orientasi. */
     public static synchronized boolean calibrate(Context ctx, Mat frame, int w, int h, String fen) {
         AgentController c = instance;
         if (c == null) return false;
         float[] screen = AgentSettings.screenCorners(ctx);
         if (screen == null || screen.length != 8) return false;
-        float[] logical = AgentSettings.logicalCorners(screen, c.whiteBottom);
+        float[] quad = screen;
         int cw = AgentSettings.captureWidth(ctx), ch = AgentSettings.captureHeight(ctx);
         if (cw > 0 && ch > 0 && (cw != w || ch != h)) {
+            quad = new float[8];
             for (int i = 0; i < 8; i += 2) {
-                logical[i] = logical[i] * w / cw;
-                logical[i + 1] = logical[i + 1] * h / ch;
+                quad[i] = screen[i] * w / cw;
+                quad[i + 1] = screen[i + 1] * h / ch;
             }
         }
         try {
             ChessRules ref = ChessRules.fromFen(fen);
-            char[] occ = BoardDetector.occupancy(frame, logical);
-            int match = BoardDetector.occupancyMatch(occ, ref);
-            if (match < 56) {
-                status("Kalibrasi ditolak: okupansi papan vs FEN hanya " + match + "/64");
+            char[] occW = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, true));
+            char[] occB = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, false));
+            int scoreW = BoardDetector.occupancyMatch(occW, ref);
+            int scoreB = BoardDetector.occupancyMatch(occB, ref);
+            boolean whiteBottom = scoreW > scoreB;
+            int match = Math.max(scoreW, scoreB);
+            if (match != 64) {
+                status("Kalibrasi ditolak: okupansi papan vs FEN " + match
+                        + "/64 (dibutuhkan eksak 64/64)");
                 return false;
             }
+            char[] occ = whiteBottom ? occW : occB;
+            float[] logical = AgentSettings.logicalCorners(quad, whiteBottom);
             BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
+            AgentSettings.setWhiteBottom(ctx, whiteBottom);
             synchronized (c.lock) {
+                c.whiteBottom = whiteBottom;
                 c.lastOcc = occ;
                 c.lastSig = sig;
                 c.stableCandidate = null;
@@ -197,7 +207,8 @@ public final class AgentController {
                 c.awaitingBoard = false;
             }
             c.sendHello();
-            status("Kalibrasi OK (okupansi " + match + "/64, " + fen + ")");
+            status("Kalibrasi OK (okupansi 64/64, "
+                    + (whiteBottom ? "Putih bawah" : "Hitam bawah") + ", " + fen + ")");
             return true;
         } catch (Throwable t) {
             status("Kalibrasi gagal: " + t.getMessage());
@@ -266,8 +277,7 @@ public final class AgentController {
         if (c == null) { status("Agen belum jalan"); return; }
         if (c.autoCalBusy) return;
         c.autoCalBusy = true;
-        c.autoCalRequest = false;
-        c.lastAutoTry = 0;
+        c.autoCalRequest = true;
         boolean opened = bringChessAppToFront(c.app);
         toast(c.app, opened
                 ? "Membuka app catur… kalibrasi otomatis dalam 3 detik"
@@ -283,11 +293,16 @@ public final class AgentController {
                         toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
                         return;
                     }
+                    if (c.pendingQuad == null) {
+                        status("Auto-kalibrasi: quad otoritatif dari STB belum diterima");
+                        return;
+                    }
                     uploadDebugFrame(c.app, bmp);
                     Mat m = bitmapToRgba(bmp);
                     try {
                         autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
-                                c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app));
+                                c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app),
+                                c.pendingQuad);
                     } finally { m.release(); }
                 } catch (Throwable t) {
                     status("Auto-kalibrasi error: " + t.getMessage());
@@ -349,59 +364,75 @@ public final class AgentController {
         return m;
     }
 
+    /** Parse quad ter-normalisasi [0..1] dari STB; null bila invalid. */
+    static float[] parseNormalizedQuad(String s) {
+        if (s == null || s.isEmpty()) return null;
+        String[] p = s.split(",");
+        if (p.length != 8) return null;
+        float[] q = new float[8];
+        try {
+            for (int i = 0; i < 8; i++) {
+                q[i] = Float.parseFloat(p[i].trim());
+                if (!Float.isFinite(q[i]) || q[i] < 0f || q[i] > 1f) return null;
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return q;
+    }
+
     /**
-     * Auto-kalibrasi: deteksi 4 sudut papan dari frame, pilih orientasi & pelajari
-     * prototipe bidak berdasarkan FEN yang diketahui (dari STB / FEN awal).
+     * Kalibrasi dari SATU sumber kebenaran geometri: quad otoritatif dari STB.
+     * Tidak ada deteksi sudut/heuristik di perangkat; satu warp + bukti eksak
+     * 64/64 untuk salah satu orientasi, selain itu ditolak dengan skor nyata.
      */
-    public static synchronized boolean autoCalibrate(Context ctx, Mat frame, int w, int h, String fen) {
+    public static synchronized boolean autoCalibrate(Context ctx, Mat frame, int w, int h,
+                                                     String fen, float[] quadNorm) {
         AgentController c = instance;
         if (c == null) return false;
-        c.autoCalRequest = false; // percobaan sekali jalan; background tetap mencoba berkala
-        float[] approx = BoardDetector.findBoardCorners(frame);
-        if (approx == null) {
-            status("Auto-kalibrasi: papan tidak terdeteksi (pakai kalibrasi manual 4 sudut)");
-            toast(ctx.getApplicationContext(), "Auto-kalibrasi: papan tidak terdeteksi");
+        float[] quad = AgentSettings.scaleNormalizedQuad(quadNorm, w, h);
+        if (quad == null) {
+            status("Auto-kalibrasi: quad otoritatif invalid");
             return false;
         }
         final ChessRules ref;
-        final BoardDetector.Alignment al;
         try {
             ref = ChessRules.fromFen(fen);
-            // Selaraskan quad ke bukti okupansi eksak 64/64; findBoardCorners bisa
-            // meleset ~1% sehingga pita tepi 3 px terpotong dan skor turun ke ~41/64.
-            al = BoardDetector.alignQuad(frame, approx, ref);
         } catch (Throwable t) {
-            status("Auto-kalibrasi gagal: " + t.getMessage());
+            status("Auto-kalibrasi gagal: FEN invalid: " + t.getMessage());
             return false;
         }
-        float[] quad = al.quad;
         StringBuilder qs = new StringBuilder();
         for (int i = 0; i < 8; i += 2) {
             if (qs.length() > 0) qs.append(' ');
             qs.append('(').append((int) quad[i]).append(',').append((int) quad[i + 1]).append(')');
         }
-        status("Papan terdeteksi: " + qs + " @ " + w + "x" + h
-                + " (penyelarasan " + al.match + "/64)");
+        status("Quad otoritatif dari STB: " + qs + " @ " + w + "x" + h);
         try {
-            boolean wb = al.whiteBottom;
-            int match = al.match;
-            status("Orientasi dari okupansi 64 petak: "
-                    + (wb ? "Putih bawah" : "Hitam bawah") + " → " + match + "/64");
+            char[] occW = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, true));
+            char[] occB = BoardDetector.occupancy(frame, AgentSettings.logicalCorners(quad, false));
+            int scoreW = BoardDetector.occupancyMatch(occW, ref);
+            int scoreB = BoardDetector.occupancyMatch(occB, ref);
+            boolean whiteBottom = scoreW > scoreB;
+            int match = Math.max(scoreW, scoreB);
+            status("Orientasi dari okupansi 64 petak: Putih bawah=" + scoreW
+                    + "/64, Hitam bawah=" + scoreB + "/64 → "
+                    + (whiteBottom ? "Putih bawah" : "Hitam bawah") + " (" + match + "/64)");
             if (match != 64) {
-                status("Auto-kalibrasi: FEN tidak cocok dengan papan (okupansi "
-                        + match + "/64); cek FEN / kalibrasi manual");
+                status("Auto-kalibrasi: FEN tidak cocok dengan quad otoritatif (okupansi "
+                        + match + "/64); minta FEN otoritatif");
                 toast(ctx.getApplicationContext(), "Auto-kalibrasi: FEN tidak cocok ("
                         + match + "/64)");
                 return false;
             }
-            float[] logical = AgentSettings.logicalCorners(quad, wb);
-            char[] occ = BoardDetector.occupancy(frame, logical);
+            char[] occ = whiteBottom ? occW : occB;
+            float[] logical = AgentSettings.logicalCorners(quad, whiteBottom);
             BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
             AgentSettings.setScreenCorners(ctx, quad, w, h);
-            AgentSettings.setWhiteBottom(ctx, wb);
+            AgentSettings.setWhiteBottom(ctx, whiteBottom);
             AgentSettings.setInitialFen(ctx, fen);
             synchronized (c.lock) {
-                c.whiteBottom = wb;
+                c.whiteBottom = whiteBottom;
                 c.lastOcc = occ;
                 c.lastSig = sig;
                 c.stableCandidate = null;
@@ -410,8 +441,6 @@ public final class AgentController {
                 c.awaitingBoard = false;
             }
             c.autoCalRequest = false;
-            c.autoStable = 0;
-            c.autoCandidate = null;
             // Orientasi papan (atas/bawah) BUKAN sisi yang dimainkan agen.
             // Sisi diambil dari konfigurasi eksplisit STB, atau dari giliran FEN
             // saat kalibrasi; bukti final selalu warna bidak yang digerakkan
@@ -423,10 +452,10 @@ public final class AgentController {
             }
             c.agentSide = s;
             c.sendHello();
-            status("Auto-kalibrasi OK (" + (wb ? "Putih bawah" : "Hitam bawah")
+            status("Auto-kalibrasi OK (" + (whiteBottom ? "Putih bawah" : "Hitam bawah")
                     + ", okupansi " + match + "/64)");
             toast(ctx.getApplicationContext(), "Auto-kalibrasi OK ("
-                    + (wb ? "Putih bawah" : "Hitam bawah") + ")");
+                    + (whiteBottom ? "Putih bawah" : "Hitam bawah") + ")");
             return true;
         } catch (Throwable t) {
             status("Auto-kalibrasi gagal: " + t.getMessage());
@@ -543,6 +572,12 @@ public final class AgentController {
                     break;
                 }
                 case "calibrate": {
+                    float[] nq = parseNormalizedQuad(o.optString("quad", ""));
+                    if (nq == null) {
+                        status("Auto-kalibrasi: quad otoritatif dari STB tidak tersedia");
+                        break;
+                    }
+                    pendingQuad = nq;
                     String fen = o.optString("fen", "");
                     if (!fen.isEmpty()) pendingFen = fen;
                     String s = o.optString("side", "");
@@ -631,11 +666,6 @@ public final class AgentController {
         return true;
     }
 
-    private static boolean sameQuad(float[] a, float[] b) {
-        for (int i = 0; i < 8; i++) if (Math.abs(a[i] - b[i]) > 18f) return false;
-        return true;
-    }
-
     /** Minta FEN otoritatif dari STB bila papan tak bisa dijelaskan satu langkah legal. */
     private void requestAuthoritativeFen() {
         long now = System.currentTimeMillis();
@@ -664,33 +694,17 @@ public final class AgentController {
     }
 
     private void processFrame(Mat rgba, int w, int h) {
-        // Auto-kalibrasi saat belum ada kalibrasi (atau diminta tombol/STB).
-        boolean needAuto = autoCalRequest || !AgentSettings.hasCalibration(app);
-        if (needAuto && !autoCalBusy) {
+        // Kalibrasi HANYA dari quad otoritatif STB, tanpa deteksi sudut lokal.
+        // Gagal (frame transien) → coba lagi tiap 1,5 dtk sampai bukti 64/64.
+        if (autoCalRequest && !autoCalBusy && pendingQuad != null) {
             long now = System.currentTimeMillis();
-            if (autoCalRequest || now - lastAutoTry > 1200) {
+            if (now - lastAutoTry >= 1500) {
                 lastAutoTry = now;
                 autoCalBusy = true;
                 try {
-                    if (autoCalRequest) {
-                        autoCalibrate(app, rgba, w, h,
-                                pendingFen != null ? pendingFen : AgentSettings.initialFen(app));
-                    } else {
-                        float[] q = BoardDetector.findBoardCorners(rgba);
-                        if (q == null) {
-                            autoCandidate = null;
-                            autoStable = 0;
-                        } else if (autoCandidate != null && sameQuad(q, autoCandidate)) {
-                            autoStable++;
-                            if (autoStable >= 2) {
-                                autoCalibrate(app, rgba, w, h,
-                                        pendingFen != null ? pendingFen : AgentSettings.initialFen(app));
-                            }
-                        } else {
-                            autoCandidate = q;
-                            autoStable = 1;
-                        }
-                    }
+                    autoCalibrate(app, rgba, w, h,
+                            pendingFen != null ? pendingFen : AgentSettings.initialFen(app),
+                            pendingQuad);
                 } finally {
                     autoCalBusy = false;
                 }

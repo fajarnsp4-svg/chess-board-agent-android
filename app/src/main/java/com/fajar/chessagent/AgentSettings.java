@@ -83,6 +83,17 @@ public final class AgentSettings {
     public static int captureWidth(Context ctx) { return p(ctx).getInt(CAP_W, 0); }
     public static int captureHeight(Context ctx) { return p(ctx).getInt(CAP_H, 0); }
 
+    /** Skala quad normalisasi [0..1] dari STB ke ukuran frame (w,h). Murni matematika. */
+    public static float[] scaleNormalizedQuad(float[] nq, int w, int h) {
+        if (nq == null || nq.length != 8) return null;
+        float[] q = new float[8];
+        for (int i = 0; i < 8; i += 2) {
+            q[i] = nq[i] * w;
+            q[i + 1] = nq[i + 1] * h;
+        }
+        return q;
+    }
+
     /**
      * Konversi sudut [TL,TR,BR,BL] di layar ke urutan logis [a8,h8,h1,a1]
      * yang dipakai BoardDetector (baris 0 = rank 8, kolom 0 = file a).
