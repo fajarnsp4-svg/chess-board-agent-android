@@ -503,14 +503,20 @@ public final class BoardDetector {
             int sMin = Math.max(14, bw / 14);
             int sMax = Math.min(bw / 4, bh / 4);
             for (int s = sMin; s <= sMax; s++) {
-                // ddepth CV_32F agar blocks & kernel sama-sama float untuk matchTemplate
+                // ddepth CV_32F + normalize agar skor kontras sebanding lintas s,
+                // BORDER_REPLICATE agar papan yang menempel tepi layar tidak kehilangan kontras.
                 Imgproc.boxFilter(gray, mean, CvType.CV_32F, new Size(s, s), new Point(-1, -1),
-                        false, Core.BORDER_CONSTANT);
-                int cols = (bw - s) / s, rows = (bh - s) / s;
+                        true, Core.BORDER_REPLICATE);
+                // Papan bisa persis selebar layar (8*s >= bw), jadi hitung jumlah blok
+                // dari titik tengah blok pertama, bukan dari (bw - s) / s.
+                int cols = 1 + (bw - 1 - s / 2) / s;
+                int rows = 1 + (bh - 1 - s / 2) / s;
                 if (cols < 8 || rows < 8) continue;
+                int lastX = s / 2 + (cols - 1) * s, lastY = s / 2 + (rows - 1) * s;
+                if (lastX >= bw || lastY >= bh) continue;
                 // Rata-rata tiap blok s x s tanpa Mat.get/put per elemen (rawan null).
-                cropped = mean.submat(new Rect(s / 2, s / 2, cols * s, rows * s));
-                Imgproc.resize(cropped, blocks, new Size(cols, rows), 0, 0, Imgproc.INTER_AREA);
+                cropped = mean.submat(new Rect(s / 2, s / 2, lastX - s / 2 + 1, lastY - s / 2 + 1));
+                Imgproc.resize(cropped, blocks, new Size(cols, rows), 0, 0, Imgproc.INTER_NEAREST);
                 Imgproc.matchTemplate(blocks, kernel, corr, Imgproc.TM_CCORR);
                 Core.MinMaxLocResult mm = Core.minMaxLoc(corr);
                 double mn = mm.minVal, mx = mm.maxVal;
