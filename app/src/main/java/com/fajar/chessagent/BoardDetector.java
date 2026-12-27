@@ -551,9 +551,9 @@ public final class BoardDetector {
             // Papan asli seluruhnya berwarna hangat (semua 64 petak); UI agen tidak.
             Mat quadMask = new Mat();
             try {
-                Mat poly = new Mat(4, 1, CvType.CV_32FC2);
-                poly.put(0, 0, new float[]{ q[0], q[1], q[2], q[3],
-                        q[4], q[5], q[6], q[7] });
+                MatOfPoint poly = new MatOfPoint(
+                        new Point(q[0], q[1]), new Point(q[2], q[3]),
+                        new Point(q[4], q[5]), new Point(q[6], q[7]));
                 Imgproc.fillConvexPoly(quadMask, poly, new Scalar(255));
                 poly.release();
                 double inside = Core.countNonZero(quadMask);
