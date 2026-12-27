@@ -607,7 +607,7 @@ public final class AgentController {
                         ChessRules.Move mv = pendingPlayMove;
                         float[] chg = BoardDetector.signatureDiff(base, sig);
                         boolean placed = mv != null
-                                && chg[mv.from] > 0.045f && chg[mv.to] > 0.045f;
+                                && chg[mv.from] > 0.075f && chg[mv.to] > 0.075f;
                         if (placed) {
                             synchronized (lock) { state.apply(mv); }
                             awaitingBoard = false;
@@ -672,10 +672,22 @@ public final class AgentController {
                 return;
             }
 
+            // Overlay/menu agen atau toast sering menutupi satu baris papan (~6 petak
+            // berubah tipis, diff ~0.08). Itu bukan langkah catur: serap ke baseline
+            // agar tidak memicu desync palsu.
+            float thresh = Math.max(0.06f, maxDiff * 0.35f);
+            int changed = 0;
+            for (float v : diff) if (v >= thresh) changed++;
+            if (changed > 4 && maxDiff < 0.15f) {
+                lastSig = sig;
+                stableCandidate = null;
+                stableCount = 0;
+                return;
+            }
+
             // Cari langkah legal yang kedua petaknya (from & to) ikut berubah.
             // Highlight kotak terakhir bisa ikut berubah (±4 petak), jadi izinkan
             // perubahan tambahan selama langkahnya unik.
-            float thresh = Math.max(0.035f, maxDiff * 0.35f);
             java.util.List<ChessRules.Move> matches = new java.util.ArrayList<>();
             for (ChessRules.Move m : state.legalMoves()) {
                 if (diff[m.from] < thresh || diff[m.to] < thresh) continue;
