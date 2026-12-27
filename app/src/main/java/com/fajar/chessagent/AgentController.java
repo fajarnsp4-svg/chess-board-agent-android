@@ -529,7 +529,8 @@ public final class AgentController {
                     AgentSettings.screenCorners(c.app),
                     AgentSettings.captureWidth(c.app), AgentSettings.captureHeight(c.app))
                     : joinQuad(quadNorm);
-            diagLine(tag + " full=" + w + "x" + h + " canon=" + cw + "x" + ch
+            diagLine(tag + " app=" + BuildConfig.VERSION_NAME
+                    + " full=" + w + "x" + h + " canon=" + cw + "x" + ch
                     + " preview=" + (ScreenCaptureService.lastFrame == null ? "null"
                         : ScreenCaptureService.lastFrame.getWidth() + "x"
                           + ScreenCaptureService.lastFrame.getHeight())
@@ -892,14 +893,20 @@ public final class AgentController {
         return cands.size() == 1 ? cands.get(0) : null;
     }
 
-    /** Semua klasifikasi berjalan di ruang kanonik STB (max edge 900 px). */
+    /**
+     * Satu-satunya piksel yang diklasifikasikan APK = byte JPEG q72 dari
+     * ScreenCaptureService.lastFrame yang SAMA PERSIS dengan yang di-upload ke
+     * STB (/frame → last_frame.jpg). Frame Mat mentah dari HardwareBuffer
+     * aksesibilitas memiliki kanal R/B terbalik terhadap JPEG hasil encode;
+     * mengklasifikasikannya menghasilkan 59/64 sementara STB membaca 64/64.
+     */
     private void processFrame(Mat rgba, int w, int h) {
-        Mat frame = canonicalMat(rgba, w, h);
+        Mat frame = previewMatForCalibration();
         if (frame == null) return;
         try {
             processCanonicalFrame(frame);
         } finally {
-            if (frame != rgba) frame.release();
+            frame.release();
         }
     }
 

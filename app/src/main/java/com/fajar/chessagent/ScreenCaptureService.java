@@ -138,10 +138,12 @@ public final class ScreenCaptureService extends Service {
                     Mat rgba = new Mat(h, w, CvType.CV_8UC4);
                     rgba.put(0, 0, packed);
                     try {
-                        AgentController.onFrame(rgba, w, h);
+                        // Preview dulu: seluruh klasifikasi agen memakai piksel
+                        // yang SAMA PERSIS dengan yang di-upload ke STB.
                         if (lastFrame == null || now - lastFrameTs() > 1000) {
                             updatePreview(rgba, w, h);
                         }
+                        AgentController.onFrame(rgba, w, h);
                     } finally {
                         rgba.release();
                     }
@@ -192,8 +194,11 @@ public final class ScreenCaptureService extends Service {
             Mat mat = new Mat(h, w, CvType.CV_8UC4);
             try {
                 mat.put(0, 0, rgba);
-                AgentController.onFrame(mat, w, h);
+                // Preview dulu agar agen mengklasifikasikan byte JPEG yang sama
+                // persis dengan last_frame.jpg yang dibaca STB (bukan Mat mentah
+                // dari HardwareBuffer yang kanal R/B-nya terbalik).
                 updatePreview(mat, w, h);
+                AgentController.onFrame(mat, w, h);
             } finally {
                 mat.release();
             }
