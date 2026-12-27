@@ -187,38 +187,49 @@ public final class BoardDetector {
         }
     }
 
-    /** Okupansi dari citra yang sudah di-warp ke GRID x GRID. */
+    /** Okupansi dari citra yang sudah di-warp ke GRID x GRID (satu bulk read, tanpa JNI per piksel). */
     public static char[] occupancyWarped(Mat warped) {
+        Mat gray8 = new Mat();
+        Mat gray = new Mat();
+        try {
+            Imgproc.cvtColor(warped, gray8, Imgproc.COLOR_RGBA2GRAY);
+            gray8.convertTo(gray, CvType.CV_32F);
+            float[] g = new float[GRID * GRID];
+            gray.get(0, 0, g);
+            return occFromGray(g);
+        } finally {
+            gray8.release(); gray.release();
+        }
+    }
+
+    /** Klasifikasi 3 kelas ('.'/'W'/'B') dari grayscale 32F GRID x GRID. */
+    private static char[] occFromGray(float[] g) {
         char[] out = new char[64];
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
-                Mat cell = new Mat(warped, new Rect(c * CELL, r * CELL, CELL, CELL));
-                Mat gray8 = new Mat();
-                Imgproc.cvtColor(cell, gray8, Imgproc.COLOR_RGBA2GRAY);
-                Mat gray = new Mat();
-                gray8.convertTo(gray, CvType.CV_32F);
+                int base = (r * CELL) * GRID + c * CELL;
                 double bg = 0;
                 int n = 0;
                 for (int y = 0; y < CELL; y++) {
+                    int row = base + y * GRID;
                     for (int x = 0; x < CELL; x++) {
                         if (x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3) {
-                            bg += gray.get(y, x)[0]; n++;
+                            bg += g[row + x]; n++;
                         }
                     }
                 }
                 bg /= Math.max(1, n);
                 int dark = 0, bright = 0;
                 for (int y = 0; y < CELL; y++) {
+                    int row = base + y * GRID;
                     for (int x = 0; x < CELL; x++) {
-                        double v = gray.get(y, x)[0];
+                        double v = g[row + x];
                         if (v < bg - 38) dark++;
                         else if (v > bg + 38) bright++;
                     }
                 }
-                double darkFrac = dark / (double) (CELL * CELL);
-                double brightFrac = bright / (double) (CELL * CELL);
-                out[r * 8 + c] = darkFrac > 0.18 ? 'B' : (brightFrac > 0.05 ? 'W' : '.');
-                cell.release(); gray8.release(); gray.release();
+                out[r * 8 + c] = dark > (CELL * CELL) * 0.18
+                        ? 'B' : (bright > (CELL * CELL) * 0.05 ? 'W' : '.');
             }
         }
         return out;
@@ -254,20 +265,33 @@ public final class BoardDetector {
         }
         int PAD = 72, S = GRID + PAD;
         Mat big = warp(rgba, outer, S);
+        Mat bigGray8 = new Mat(), bigGray = new Mat();
+        Imgproc.cvtColor(big, bigGray8, Imgproc.COLOR_RGBA2GRAY);
+        bigGray8.convertTo(bigGray, CvType.CV_32F);
         Mat src = new Mat(4, 1, CvType.CV_32FC2);
         src.put(0, 0, outer);
         Mat dst = new Mat(4, 1, CvType.CV_32FC2);
         dst.put(0, 0, new float[]{0, 0, S, 0, S, S, 0, S});
-        Mat inv = Imgproc.getPerspectiveTransform(dst, src).inv();
+        Mat h = Imgproc.getPerspectiveTransform(dst, src);
+        Mat inv = h.inv();
+        if (inv.empty()) {
+            h.release(); src.release(); dst.release();
+            big.release(); bigGray8.release(); bigGray.release();
+            return new Alignment(approx, true, 0);
+        }
         int bestScore = -1, bestOx = 0, bestOy = 0, bestSize = GRID;
         boolean bestWb = true;
+        long deadline = System.currentTimeMillis() + 2500;
+        float[] buf = new float[GRID * GRID];
         try {
             int[] sizes = {380, 384, 388, 392, 396, 400, 404, 408};
+            outer:
             for (int size : sizes) {
                 int lim = S - size;
                 for (int oy = 0; oy <= lim; oy += 4) {
                     for (int ox = 0; ox <= lim; ox += 4) {
-                        Mat win = new Mat(big, new Rect(ox, oy, size, size));
+                        if (System.currentTimeMillis() > deadline) break outer;
+                        Mat win = new Mat(bigGray, new Rect(ox, oy, size, size));
                         Mat std = new Mat();
                         try {
                             if (size != GRID) {
@@ -275,7 +299,8 @@ public final class BoardDetector {
                             } else {
                                 std = win;
                             }
-                            char[] occW = occupancyWarped(std);
+                            std.get(0, 0, buf);
+                            char[] occW = occFromGray(buf);
                             int sw = 0, sb = 0;
                             for (int i = 0; i < 64; i++) {
                                 if (occW[i] == exp[i]) sw++;
@@ -285,19 +310,18 @@ public final class BoardDetector {
                             if (sc > bestScore) {
                                 bestScore = sc; bestWb = sw >= sb;
                                 bestOx = ox; bestOy = oy; bestSize = size;
-                                if (sc == 64) break;
+                                if (sc == 64) break outer;
                             }
                         } finally {
                             if (std != win) std.release();
                             win.release();
                         }
                     }
-                    if (bestScore == 64) break;
                 }
-                if (bestScore == 64) break;
             }
         } finally {
-            big.release(); src.release(); dst.release(); inv.release();
+            big.release(); bigGray8.release(); bigGray.release();
+            src.release(); dst.release(); h.release(); inv.release();
         }
         // Petakan jendela terbaik kembali ke koordinat layar lewat homografi terbalik.
         float[] q = new float[8];
