@@ -279,44 +279,80 @@ public final class BoardDetector {
             big.release(); bigGray8.release(); bigGray.release();
             return new Alignment(approx, true, 0);
         }
-        int bestScore = -1, bestOx = 0, bestOy = 0, bestSize = GRID;
+        // Petakan quad terdeteksi ke ruang `big` untuk mencari secara lokal
+        // (bukan brute-force seluruh citra): penyelarasan hanya perlu koreksi
+        // beberapa piksel akibat drift findBoardCorners ~1%.
+        Mat quadIn = new Mat(4, 1, CvType.CV_32FC2);
+        quadIn.put(0, 0, approx);
+        Mat quadBig = new Mat();
+        Core.perspectiveTransform(quadIn, quadBig, inv);
+        float[] ab = new float[8];
+        quadBig.get(0, 0, ab);
+        quadIn.release(); quadBig.release();
+        int ox0 = (int) Math.round((ab[0] + ab[6]) / 2f);
+        int oy0 = (int) Math.round((ab[1] + ab[3]) / 2f);
+        int size0 = (int) Math.round(((ab[2] + ab[4]) - (ab[0] + ab[6])) / 2f);
+
+        // Kandidat terurut dari paling dekat ke quad terdeteksi (deterministik).
+        int n = 0;
+        int[][] cand = new int[7 * 9 * 9][4]; // [size, ox, oy, cost]
+        for (int ds = -12; ds <= 12; ds += 4) {
+            int size = size0 + ds;
+            if (size < GRID - 40 || size > S) continue;
+            int lim = S - size;
+            for (int dy = -16; dy <= 16; dy += 4) {
+                int oy = oy0 + dy;
+                if (oy < 0 || oy > lim) continue;
+                for (int dx = -16; dx <= 16; dx += 4) {
+                    int ox = ox0 + dx;
+                    if (ox < 0 || ox > lim) continue;
+                    cand[n][0] = size; cand[n][1] = ox; cand[n][2] = oy;
+                    cand[n][3] = Math.abs(ds) + Math.abs(dx) + Math.abs(dy);
+                    n++;
+                }
+            }
+        }
+        for (int i = 1; i < n; i++) {
+            int[] key = cand[i];
+            int j = i - 1;
+            while (j >= 0 && cand[j][3] > key[3]) {
+                cand[j + 1] = cand[j]; j--;
+            }
+            cand[j + 1] = key;
+        }
+
+        int bestScore = -1, bestOx = ox0, bestOy = oy0, bestSize = GRID;
         boolean bestWb = true;
         long deadline = System.currentTimeMillis() + 2500;
         float[] buf = new float[GRID * GRID];
         try {
-            int[] sizes = {380, 384, 388, 392, 396, 400, 404, 408};
-            outer:
-            for (int size : sizes) {
-                int lim = S - size;
-                for (int oy = 0; oy <= lim; oy += 4) {
-                    for (int ox = 0; ox <= lim; ox += 4) {
-                        if (System.currentTimeMillis() > deadline) break outer;
-                        Mat win = new Mat(bigGray, new Rect(ox, oy, size, size));
-                        Mat std = new Mat();
-                        try {
-                            if (size != GRID) {
-                                Imgproc.resize(win, std, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
-                            } else {
-                                std = win;
-                            }
-                            std.get(0, 0, buf);
-                            char[] occW = occFromGray(buf);
-                            int sw = 0, sb = 0;
-                            for (int i = 0; i < 64; i++) {
-                                if (occW[i] == exp[i]) sw++;
-                                if (occW[63 - i] == exp[i]) sb++;
-                            }
-                            int sc = Math.max(sw, sb);
-                            if (sc > bestScore) {
-                                bestScore = sc; bestWb = sw >= sb;
-                                bestOx = ox; bestOy = oy; bestSize = size;
-                                if (sc == 64) break outer;
-                            }
-                        } finally {
-                            if (std != win) std.release();
-                            win.release();
-                        }
+            for (int k = 0; k < n; k++) {
+                if (System.currentTimeMillis() > deadline) break;
+                int size = cand[k][0], ox = cand[k][1], oy = cand[k][2];
+                Mat win = new Mat(bigGray, new Rect(ox, oy, size, size));
+                Mat std = new Mat();
+                try {
+                    if (size != GRID) {
+                        Imgproc.resize(win, std, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
+                    } else {
+                        win.copyTo(std); //连续 buffer, aman untuk get(0,0,buf)
                     }
+                    std.get(0, 0, buf);
+                    char[] occW = occFromGray(buf);
+                    int sw = 0, sb = 0;
+                    for (int i = 0; i < 64; i++) {
+                        if (occW[i] == exp[i]) sw++;
+                        if (occW[63 - i] == exp[i]) sb++;
+                    }
+                    int sc = Math.max(sw, sb);
+                    if (sc > bestScore) {
+                        bestScore = sc; bestWb = sw >= sb;
+                        bestOx = ox; bestOy = oy; bestSize = size;
+                        if (sc == 64) break;
+                    }
+                } finally {
+                    std.release();
+                    win.release();
                 }
             }
         } finally {
