@@ -70,13 +70,19 @@ public final class AgentController {
         this.agentSide = whiteBottom ? "w" : "b";
     }
 
-    /** Perbarui sisi agen dari bukti nyata (orientasi papan / warna bidak yang digerakkan). */
+    /** Kirim identitas lengkap ke STB: FEN, sisi agen, dan orientasi papan (warna di bawah). */
+    private void sendHello() {
+        send("hello", "fen", currentFen(), "side", agentSide,
+                "viewSide", whiteBottom ? "w" : "b");
+    }
+
+    /** Perbarui sisi agen dari bukti nyata (warna bidak yang digerakkan / dilawan). */
     private void setAgentSide(String s) {
         if (!"w".equals(s) && !"b".equals(s)) return;
         if (!s.equals(agentSide)) {
             agentSide = s;
             status("Sisi agen: " + (s.equals("w") ? "Putih" : "Hitam"));
-            send("hello", "fen", currentFen(), "side", agentSide);
+            sendHello();
         }
     }
 
@@ -161,7 +167,7 @@ public final class AgentController {
                 c.state = ChessRules.fromFen(fen);
                 c.awaitingBoard = false;
             }
-            c.send("hello", "fen", c.state.toFen(), "side", c.whiteBottom ? "w" : "b");
+            c.sendHello();
             status("Kalibrasi OK (" + fen + ")");
             return true;
         } catch (Throwable t) {
@@ -382,7 +388,7 @@ public final class AgentController {
                 synchronized (c.lock) { s = String.valueOf(c.state.turn); }
             }
             c.agentSide = s;
-            c.send("hello", "fen", c.state.toFen(), "side", c.agentSide);
+            c.sendHello();
             status("Auto-kalibrasi OK (" + (wb ? "Putih bawah" : "Hitam bawah")
                     + ", q=" + String.format("%.3f", best.quality) + ")");
             toast(ctx.getApplicationContext(), "Auto-kalibrasi OK ("
@@ -410,8 +416,7 @@ public final class AgentController {
                 public void onOpen(WebSocket webSocket, okhttp3.Response response) {
                     if (!running) { webSocket.close(1000, "stop"); return; }
                     status("Terhubung ke STB " + stbUrl);
-                    sendRaw("{\"type\":\"hello\",\"fen\":\"" + currentFen() + "\","
-                            + "\"side\":\"" + agentSide + "\"}");
+                    sendHello();
                     sendRaw("{\"type\":\"get_fen\"}");
                 }
 
@@ -505,6 +510,10 @@ public final class AgentController {
                     String s = o.optString("side", "");
                     pendingSide = s;
                     setAgentSide(s);
+                    break;
+                }
+                case "viewSide": {
+                    sendHello();
                     break;
                 }
                 case "error": {
