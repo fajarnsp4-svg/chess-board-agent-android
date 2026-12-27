@@ -49,8 +49,9 @@ public final class AgentAccessibilityService extends AccessibilityService {
 
     private void takeFrame() {
         try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                takeScreenshot(r -> shotHandler.post(r), new TakeScreenshotCallback() {
+            if (Build.VERSION.SDK_INT >= 34) {
+                takeScreenshot(android.view.Display.DEFAULT_DISPLAY,
+                        r -> shotHandler.post(r), new TakeScreenshotCallback() {
                     @Override public void onSuccess(ScreenshotResult result) {
                         try {
                             android.graphics.HardwareBuffer buf = result.getHardwareBuffer();
@@ -69,6 +70,7 @@ public final class AgentAccessibilityService extends AccessibilityService {
                     }
                 });
             } else {
+                @SuppressWarnings("deprecation")
                 Bitmap bmp = takeScreenshot();
                 if (bmp != null) ScreenCaptureService.onScreenshotFrame(bmp);
                 else logShotError("null (API<30)");
