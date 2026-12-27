@@ -622,6 +622,28 @@ public final class AgentController {
                             send("played", "uci", mv.uci(), "fen", currentFen(), "ok", "true");
                             status("Papan sesuai: " + mv.uci().toUpperCase()
                                     + " (gestur terverifikasi)");
+                            // Balasan lawan bisa sudah ikut terlihat pada frame verifikasi
+                            // ini (capture Accessibility ~1 fps). Deteksi sekarang juga
+                            // agar langkah lawan tidak terlewat dari baseline.
+                            java.util.List<ChessRules.Move> opp = new java.util.ArrayList<>();
+                            for (ChessRules.Move om : state.legalMoves()) {
+                                if (chg[om.from] < 0.075f || chg[om.to] < 0.075f) continue;
+                                int extra = 0;
+                                for (int sq = 0; sq < 64; sq++) {
+                                    if (sq == om.from || sq == om.to
+                                            || sq == mv.from || sq == mv.to) continue;
+                                    if (chg[sq] >= 0.06f) extra++;
+                                }
+                                if (extra <= 4) opp.add(om);
+                            }
+                            if (opp.size() == 1) {
+                                ChessRules.Move om = opp.get(0);
+                                synchronized (lock) { state.apply(om); }
+                                send("opponent_move", "uci", om.uci(), "fen", state.toFen(),
+                                        "confidence", "0.90");
+                                status("Terdeteksi langkah lawan: "
+                                        + om.uci().toUpperCase() + " (frame verifikasi)");
+                            }
                             return;
                         }
                         // Orientasi sudah dipastikan dari warna bidak saat kalibrasi;
@@ -647,16 +669,17 @@ public final class AgentController {
                 return;
             }
 
-            if (motion >= 0.025f) {
-                // Masih ada animasi / transisi antar-frame: jangan timpa baseline,
-                // tunggu papan diam baru bandingkan dengan baseline sebelum langkah.
-                stableCandidate = null;
-                stableCount = 0;
-                return;
-            }
+            // Evaluasi terhadap baseline setiap frame. Jangan bergantung pada
+            // motion < 0.025: overlay/toast bergoyang ~0.08 antar-frame sehingga
+            // pada capture ~1 fps kondisi itu tak pernah tercapai dan balasan lawan
+            // tak pernah terdeteksi (v1.0.22).
             float[] diff = BoardDetector.signatureDiff(base, sig);
             float maxDiff = 0;
-            for (float v : diff) maxDiff = Math.max(maxDiff, v);
+            int changed = 0;
+            for (float v : diff) {
+                maxDiff = Math.max(maxDiff, v);
+                if (v >= 0.075f) changed++;
+            }
             if (maxDiff < 0.05f) {
                 // Papan stabil dan tidak berubah: perbarui baseline perlahan
                 lastSig = sig;
@@ -668,9 +691,6 @@ public final class AgentController {
             // Overlay/menu agen atau toast sering menutupi satu baris papan (~6 petak
             // berubah tipis, diff ~0.08). Itu bukan langkah catur: serap ke baseline
             // agar tidak memicu desync palsu.
-            float thresh = Math.max(0.06f, maxDiff * 0.35f);
-            int changed = 0;
-            for (float v : diff) if (v >= thresh) changed++;
             if (changed > 4 && maxDiff < 0.15f) {
                 lastSig = sig;
                 stableCandidate = null;
@@ -678,16 +698,19 @@ public final class AgentController {
                 return;
             }
 
+            // Ambang tetap (jangan dikalikan maxDiff): satu petak bidak berubah kuat
+            // (~0.5) akan menaikkan thresh dan menyembunyikan petak asal langkah lain.
             // Cari langkah legal yang kedua petaknya (from & to) ikut berubah.
             // Highlight kotak terakhir bisa ikut berubah (±4 petak), jadi izinkan
             // perubahan tambahan selama langkahnya unik.
+            float thresh = 0.075f;
             java.util.List<ChessRules.Move> matches = new java.util.ArrayList<>();
             for (ChessRules.Move m : state.legalMoves()) {
                 if (diff[m.from] < thresh || diff[m.to] < thresh) continue;
                 int extra = 0;
                 for (int sq = 0; sq < 64; sq++) {
                     if (sq == m.from || sq == m.to) continue;
-                    if (diff[sq] >= thresh) extra++;
+                    if (diff[sq] >= 0.06f) extra++;
                 }
                 if (extra <= 4) matches.add(m);
             }
