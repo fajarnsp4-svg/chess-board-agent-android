@@ -554,7 +554,7 @@ public final class BoardDetector {
                 Mat poly = new Mat(4, 1, CvType.CV_32FC2);
                 poly.put(0, 0, new float[]{ q[0], q[1], q[2], q[3],
                         q[4], q[5], q[6], q[7] });
-                Core.fillConvexPoly(quadMask, poly, new Scalar(255));
+                Imgproc.fillConvexPoly(quadMask, poly, new Scalar(255));
                 poly.release();
                 double inside = Core.countNonZero(quadMask);
                 Mat m2 = new Mat();
