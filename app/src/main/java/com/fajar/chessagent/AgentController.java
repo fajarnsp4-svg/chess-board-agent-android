@@ -657,13 +657,16 @@ public final class AgentController {
                 return;
             }
 
+            if (motion >= 0.025f) {
+                // Masih ada animasi / transisi antar-frame: jangan timpa baseline,
+                // tunggu papan diam baru bandingkan dengan baseline sebelum langkah.
+                stableCandidate = null;
+                stableCount = 0;
+                return;
+            }
             float[] diff = BoardDetector.signatureDiff(base, sig);
             float maxDiff = 0;
             for (float v : diff) maxDiff = Math.max(maxDiff, v);
-            if (motion < 0.025f) {
-                // Masih ada animasi / transisi: jangan timpa baseline
-                return;
-            }
             if (maxDiff < 0.05f) {
                 // Papan stabil dan tidak berubah: perbarui baseline perlahan
                 lastSig = sig;
@@ -705,7 +708,6 @@ public final class AgentController {
                 if (stableCount >= 2) {
                     ChessRules.Move m = matches.get(0);
                     state.apply(m);
-                    awaitingBoard = true;
                     lastSig = sig;
                     stableCandidate = null;
                     stableCount = 0;
