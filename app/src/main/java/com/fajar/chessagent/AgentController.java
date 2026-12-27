@@ -147,19 +147,41 @@ public final class AgentController {
         }
     }
 
-    /** Cari app catur terpasang (Chess.com / Lichess / sejenis) selain agen ini. */
-    public static String findChessPackage(Context ctx) {
-        java.util.List<android.content.pm.PackageInfo> apps =
-                ctx.getPackageManager().getInstalledPackages(0);
-        String fallback = null;
-        for (android.content.pm.PackageInfo p : apps) {
-            String n = p.packageName.toLowerCase();
-            if (n.equals(ctx.getPackageName())) continue;
-            if (n.equals("com.chess") || n.contains("chess.com")) return p.packageName;
-            if (n.contains("lichess")) return p.packageName;
-            if (n.contains("chess") && fallback == null) fallback = p.packageName;
+    /** Daftar paket dengan launcher (termasuk app catur), diurutkan yang mirip catur dulu. */
+    public static java.util.List<String> launcherPackages(Context ctx) {
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        java.util.List<String> chess = new java.util.ArrayList<>();
+        java.util.List<String> others = new java.util.ArrayList<>();
+        for (android.content.pm.PackageInfo p : pm.getInstalledPackages(0)) {
+            String pkg = p.packageName;
+            if (pkg.equals(ctx.getPackageName())) continue;
+            if (pm.getLaunchIntentForPackage(pkg) == null) continue;
+            String n = pkg.toLowerCase();
+            if (n.equals("com.chess") || n.contains("chess") || n.contains("lichess")) chess.add(pkg);
+            else others.add(pkg);
         }
-        return fallback;
+        java.util.Collections.sort(chess);
+        java.util.Collections.sort(others);
+        chess.addAll(others);
+        return chess;
+    }
+
+    /** Cari app catur terpasang (pilihan user didahulukan, lalu Chess.com / Lichess). */
+    public static String findChessPackage(Context ctx) {
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        String chosen = AgentSettings.chessPackage(ctx);
+        if (chosen != null && !chosen.isEmpty() && pm.getLaunchIntentForPackage(chosen) != null) {
+            return chosen;
+        }
+        java.util.List<String> pkgs = launcherPackages(ctx);
+        status("Paket launcher terlihat: " + pkgs.size()
+                + (pkgs.isEmpty() ? "" : " | chess: " + pkgs.get(0)));
+        for (String pkg : pkgs) {
+            String n = pkg.toLowerCase();
+            if (n.equals("com.chess") || n.contains("chess.com") || n.contains("lichess")) return pkg;
+        }
+        for (String pkg : pkgs) if (pkg.toLowerCase().contains("chess")) return pkg;
+        return null;
     }
 
     /** Bawa app catur ke foreground agar MediaProjection menangkap papan, bukan UI agen. */

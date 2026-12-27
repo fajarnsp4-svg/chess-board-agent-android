@@ -12,6 +12,7 @@ public final class AgentSettings {
     private static final String CAP_W = "cap_w";
     private static final String CAP_H = "cap_h";
     private static final String INITIAL_FEN = "initial_fen";
+    private static final String CHESS_PKG = "chess_pkg"; // paket app catur pilihan user
 
     private AgentSettings() {}
 
@@ -25,6 +26,14 @@ public final class AgentSettings {
 
     public static void setStbUrl(Context ctx, String url) {
         p(ctx).edit().putString(STB_URL, url).apply();
+    }
+
+    public static String chessPackage(Context ctx) {
+        return p(ctx).getString(CHESS_PKG, "");
+    }
+
+    public static void setChessPackage(Context ctx, String pkg) {
+        p(ctx).edit().putString(CHESS_PKG, pkg == null ? "" : pkg).apply();
     }
 
     public static boolean whiteBottom(Context ctx) {

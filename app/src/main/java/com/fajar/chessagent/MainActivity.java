@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.app.AlertDialog;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -44,6 +45,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
 
         findViewById(R.id.btnPerm).setOnClickListener(v -> requestPermissions());
         findViewById(R.id.btnCapture).setOnClickListener(v -> requestCapture());
+        findViewById(R.id.btnPickChess).setOnClickListener(v -> pickChessApp());
         findViewById(R.id.btnCalibrate).setOnClickListener(v -> {
             if (ScreenCaptureService.lastFrame == null) {
                 Toast.makeText(this, "Aktifkan tangkap layar dulu", Toast.LENGTH_SHORT).show();
@@ -103,6 +105,40 @@ public final class MainActivity extends Activity implements AgentController.Stat
             }
         }
         Toast.makeText(this, "Beri kedua izin lalu tekan tombol 2", Toast.LENGTH_LONG).show();
+    }
+
+    /** Pilih app catur yang akan dibuka otomatis sebelum kalibrasi / eksekusi. */
+    private void pickChessApp() {
+        java.util.List<String> pkgs = AgentController.launcherPackages(this);
+        if (pkgs.isEmpty()) {
+            Toast.makeText(this, "Tidak ada app dengan launcher terlihat", Toast.LENGTH_LONG).show();
+            return;
+        }
+        android.content.pm.PackageManager pm = getPackageManager();
+        String[] labels = new String[pkgs.size()];
+        for (int i = 0; i < pkgs.size(); i++) {
+            String label = "";
+            try {
+                android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkgs.get(i), 0);
+                CharSequence l = pm.getApplicationLabel(ai);
+                if (l != null) label = l.toString();
+            } catch (Exception ignored) { }
+            labels[i] = label + " (" + pkgs.get(i) + ")";
+        }
+        String chosen = AgentSettings.chessPackage(this);
+        int sel = pkgs.indexOf(chosen);
+        new AlertDialog.Builder(this)
+                .setTitle("Pilih app catur")
+                .setSingleChoiceItems(labels, Math.max(0, sel), (d, which) -> {
+                    String pkg = pkgs.get(which);
+                    AgentSettings.setChessPackage(this, pkg);
+                    Toast.makeText(this, "App catur dipilih: " + labels[which], Toast.LENGTH_LONG).show();
+                    appendStatus("App catur dipilih: " + pkg);
+                    d.dismiss();
+                    if (AgentController.isRunning()) AgentController.bringChessAppToFront(this);
+                })
+                .setNegativeButton("Batal", null)
+                .show();
     }
 
     private void requestCapture() {
