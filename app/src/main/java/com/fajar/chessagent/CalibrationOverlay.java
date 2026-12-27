@@ -108,11 +108,13 @@ public final class CalibrationOverlay {
 
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        Button auto = new Button(ctx); auto.setText("Auto-detect sudut");
+        Button auto = new Button(ctx); auto.setText("Auto-detect");
         Button reset = new Button(ctx); reset.setText("Ulangi tap");
+        Button refreeze = new Button(ctx); refreeze.setText("Ambil frame baru");
         Button cancel = new Button(ctx); cancel.setText("Batal");
         row.addView(auto, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(reset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(refreeze, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(cancel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(row);
 
@@ -140,6 +142,17 @@ public final class CalibrationOverlay {
             } finally { m.release(); }
         });
         reset.setOnClickListener(v -> { tapCount[0] = 0; updateHint(hint, 0); calView.invalidate(); });
+        refreeze.setOnClickListener(v -> {
+            hide();
+            Toast.makeText(ctx, "Buka app catur — ambil frame baru dalam 3 detik…", Toast.LENGTH_LONG).show();
+            ScreenCaptureService.requestFreshPreview();
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                ScreenCaptureService.frozenFrame = ScreenCaptureService.lastFrame;
+                ScreenCaptureService.frozenFrameFullW = ScreenCaptureService.lastFrameFullW;
+                ScreenCaptureService.frozenFrameFullH = ScreenCaptureService.lastFrameFullH;
+                CalibrationOverlay.show(ctx);
+            }, 3000);
+        });
         cancel.setOnClickListener(v -> { hide(); OverlayController.showStored(); });
 
         save.setOnClickListener(v -> {

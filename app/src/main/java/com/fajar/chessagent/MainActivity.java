@@ -135,15 +135,18 @@ public final class MainActivity extends Activity implements AgentController.Stat
             if (overlayCheck.isChecked()) {
             OverlayController.show(this,
                     () -> {
-                        // Bekukan frame papan catur yang sedang terlihat, lalu buka overlay kalibrasi (tanpa ganti Activity)
+                        // Beri waktu user pindah ke app catur, lalu bekukan frame papan.
                         OverlayController.hide();
+                        Toast.makeText(MainActivity.this,
+                                "Buka app catur sekarang — frame papan diambil 3 detik lagi…",
+                                Toast.LENGTH_LONG).show();
                         ScreenCaptureService.requestFreshPreview();
                         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                             ScreenCaptureService.frozenFrame = ScreenCaptureService.lastFrame;
                             ScreenCaptureService.frozenFrameFullW = ScreenCaptureService.lastFrameFullW;
                             ScreenCaptureService.frozenFrameFullH = ScreenCaptureService.lastFrameFullH;
                             CalibrationOverlay.show(MainActivity.this);
-                        }, 900);
+                        }, 3000);
                     },
                     AgentController::requestAutoCalibrate,
                     () -> {
