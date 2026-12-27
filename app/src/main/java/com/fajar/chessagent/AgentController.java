@@ -94,9 +94,12 @@ public final class AgentController {
 
     /** Kirim identitas lengkap ke STB: FEN, sisi agen, orientasi & quad tersimpan. */
     private void sendHello() {
+        boolean calibrated = AgentSettings.hasCalibration(app);
+        // Sebelum kalibrasi, whiteBottom berasal dari preferensi lama yang bisa
+        // basi → jangan laporkan sebagai orientasi papan fisik ke STB/Mi 17.
         send("hello", "fen", currentFen(), "side", agentSide,
-                "viewSide", whiteBottom ? "w" : "b",
-                "calibrated", String.valueOf(AgentSettings.hasCalibration(app)),
+                "viewSide", calibrated ? (whiteBottom ? "w" : "b") : "",
+                "calibrated", String.valueOf(calibrated),
                 "quad", AgentSettings.normalizedQuadString(
                         AgentSettings.screenCorners(app),
                         AgentSettings.captureWidth(app), AgentSettings.captureHeight(app)));

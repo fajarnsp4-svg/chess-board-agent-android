@@ -56,6 +56,16 @@ public class BoardDetectorMathTest {
         assertEquals("", AgentSettings.normalizedQuadString(null, 412, 900));
     }
 
+    @Test public void normalizedQuadRoundTripStopsSelfHealing() {
+        String authority = "0.000000,0.347778,0.995146,0.347778,"
+                + "0.995146,0.804444,0.000000,0.804444";
+        for (int[] wh : new int[][]{{412, 900}, {1080, 2358}}) {
+            float[] scaled = AgentSettings.scaleNormalizedQuad(QUAD_N, wh[0], wh[1]);
+            assertEquals(authority,
+                    AgentSettings.normalizedQuadString(scaled, wh[0], wh[1]));
+        }
+    }
+
     @Test public void logicalCornersBlackBottom() {
         float[] q = AgentSettings.scaleNormalizedQuad(QUAD_N, 412, 900);
         float[] logical = AgentSettings.logicalCorners(q, false);

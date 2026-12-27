@@ -119,7 +119,7 @@ except Exception as _e:
     print("[bridge] board_occ tak dimuat:", _e, flush=True)
 
 
-def fresh_occupancy(b, timeout=1.5):
+def fresh_occupancy(b, timeout=3.0):
     """Minta frame baru dari agen lalu baca okupansi 64 petak deterministik."""
     if board_occ is None:
         return None
@@ -131,21 +131,27 @@ def fresh_occupancy(b, timeout=1.5):
         mtime0 = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
     except OSError:
         mtime0 = 0
-    # Frame basi (>10 dtk) = layanan capture agen tak aktif; jangan kirim snapshot
-    # dan jangan menunggu (menghindari deadlock bila soket WS agen tersumbat).
-    if time.time() - mtime0 > 10:
-        print("[bridge] snapshot basi (%.0f dtk), FEN ditahan" % (time.time() - mtime0),
-              flush=True)
+    # JANGAN menolak karena frame lama basi: justru itulah alasan kita perlu
+    # meminta frame baru. Penolakan pre-snapshot dulu menciptakan deadlock saat
+    # bridge restart (bridge tak kirim snapshot → agen tak upload → tetap basi).
+    try:
+        send_text(arena, {"type": "snapshot"})
+    except Exception as e:
+        print("[bridge] snapshot gagal dikirim:", e, flush=True)
         return None
-    send_text(arena, {"type": "snapshot"})
     deadline = time.time() + timeout
+    fresh = False
     while time.time() < deadline:
         try:
             if os.path.exists(FRAME_PATH) and os.path.getmtime(FRAME_PATH) > mtime0:
+                fresh = True
                 break
         except OSError:
             pass
         time.sleep(0.05)
+    if not fresh:
+        print("[bridge] frame baru tak tiba dalam %.1f dtk" % timeout, flush=True)
+        return None
     # cv2 diakses lewat board_occ agar modul ini tetap stdlib-only saat startup.
     img = board_occ.cv2.imread(FRAME_PATH)
     if img is None:
@@ -305,12 +311,12 @@ class Bridge:
         print("[bridge] -> resync:", fen, flush=True)
 
     def authoritative_fen(self, claimed, source):
-        """FEN otoritatif = bukti okupansi 64/64 dari papan fisik iQOO.
+        """FEN otoritatif = SATU bukti unik dari frame fisik iQOO 64/64 + legalitas catur.
 
-        FEN dari agen diterima HANYA bila seluruh 64 petak cocok dengan frame
-        baru. Bila tidak, coba turunkan satu-satunya transisi legal dari FEN
-        otoritatif sebelumnya ke okupansi fisik (1 ply / 2 ply). Tak ada
-        ambang, skor, atau tebakan: gagal → None (pertahankan state lama).
+        Kumpulkan SEMUA kandidat yang dibuktikan oleh frame baru (claimed/state
+        yang cocok 64/64, atau tepat satu transisi legal 1/2 ply dari state,
+        claimed, maupun posisi awal). Terima HANYA bila tepat satu FEN unik;
+        frame basi/ambigu → None (jangan pernah memakai FEN basi/tebakan).
         """
         if board_occ is None:
             return claimed
@@ -318,25 +324,62 @@ class Bridge:
         if obs is None:
             print("[bridge] %s: frame baru tak tersedia, FEN ditahan" % source, flush=True)
             return None
-        if claimed:
-            n, bad = fen_matches(claimed, obs)
-            if n == 64:
-                return claimed
-            print("[bridge] %s: FEN DITOLAK (%d/64, %s): %s"
-                  % (source, n, ", ".join(bad[:6]), claimed), flush=True)
         with self.lock:
             prev = self.state.get("fen")
-        if prev:
-            tr = board_occ.unique_transition(prev, obs, max_ply=2)
+        cands = {}
+        for tag, base in (("state", prev), ("claimed", claimed),
+                          ("posisi awal", board_occ.START_FEN)):
+            if not base:
+                continue
+            n, bad = fen_matches(base, obs)
+            if n == 64:
+                cands[base] = tag + " (64/64)"
+                continue
+            tr = board_occ.unique_transition(base, obs, max_ply=2)
             if tr:
                 ucis, derived = tr
-                print("[bridge] %s: FEN dari okupansi fisik (%s) -> %s"
-                      % (source, ",".join(ucis), derived), flush=True)
-                return derived
-            n, bad = fen_matches(prev, obs)
-            print("[bridge] %s: okupansiTakUnik vs FEN lama (%d/64, %s)"
-                  % (source, n, ", ".join(bad[:6])), flush=True)
+                cands[derived] = "%s + %s" % (tag, ",".join(ucis))
+        if len(cands) == 1:
+            fen, proof = next(iter(cands.items()))
+            vs = board_occ.orientation_from_obs(obs, fen)
+            if vs:
+                with self.lock:
+                    self.state["viewSide"] = vs
+            print("[bridge] %s: FEN otoritatif [%s, %s bawah] -> %s"
+                  % (source, proof, "Putih" if vs == 'w' else "Hitam", fen), flush=True)
+            return fen
+        for tag, f in (("state", prev), ("claimed", claimed)):
+            if f:
+                n, bad = fen_matches(f, obs)
+                print("[bridge] %s: %s tak cocok (%d/64, %s): %s"
+                      % (source, tag, n, ", ".join(bad[:6]), f), flush=True)
+        print("[bridge] %s: %d kandidat FEN (ambigu/tak ada bukti unik); "
+              "minta FEN otoritatif" % (source, len(cands)), flush=True)
         return None
+
+    def self_heal_calibration(self, reason):
+        """Perbaiki otomatis FEN + quad bila agen melaporkan kalibrasi gagal."""
+        with self.lock:
+            arena = self.arena
+        if arena is None:
+            return
+        derived = self.authoritative_fen(None, "self-heal:" + reason)
+        if not derived:
+            return
+        with self.lock:
+            changed = derived != self.state.get("fen")
+            self.state["fen"] = derived
+            side = self.state.get("side")
+            now = time.time()
+            due = changed or (now - getattr(self, "last_self_heal_ts", 0) >= 5)
+            if due:
+                self.last_self_heal_ts = now
+        if changed:
+            print("[bridge] self-heal: FEN state basi diganti ->", derived, flush=True)
+        if due:
+            self.request_resync()
+            send_text(arena, calibrate_msg(derived, side))
+            print("[bridge] -> calibrate (self-heal, quad otoritatif)", flush=True)
 
     def handle_json(self, sock, role, obj):
         typ = obj.get("type", "")
@@ -348,34 +391,34 @@ class Bridge:
                 else:
                     self.arena = sock
             resync_fen = None
-            adopt_hello = False
             old_view = self.state.get("viewSide")
             if r != "engine":
+                cal = obj.get("calibrated")
+                is_cal = cal is True or (isinstance(cal, str) and cal.lower() == "true")
                 with self.lock:
                     old_view = self.state.get("viewSide")
                     # Sisi agen adalah konfigurasi otoritatif STB (POST /side / setup).
-                    # Hello dari agen yang baru install/restart tidak boleh menimpanya
-                    # (auto-kalibrasi memakai giliran FEN sebagai fallback → salah sisi).
                     if not self.state.get("side") and obj.get("side") in ("w", "b"):
                         self.state["side"] = obj["side"]
-                    if obj.get("viewSide") in ("w", "b"):
+                    # viewSide sebelumnya berasal dari SharedPreferences agen yang
+                    # bisa basi (Putih bawah) sebelum kalibrasi → PERCAYA HANYA bila
+                    # agen sudah terkalibrasi; kalau tidak, orientasi dari frame fisik.
+                    if is_cal and obj.get("viewSide") in ("w", "b"):
                         self.state["viewSide"] = obj["viewSide"]
-                    adopt_hello = bool(obj.get("fen") and not self.state.get("fen"))
-                    if not adopt_hello and obj.get("fen") and self.state.get("fen") \
-                            and obj["fen"] != self.state["fen"]:
-                        resync_fen = self.state["fen"]
-            if r != "engine" and adopt_hello:
-                # Bridge baru saja restart: adopsi FEN hanya bila 64/64 cocok
-                # dengan papan fisik iQOO (di luar lock: authoritative_fen
-                # memakai lock sendiri).
+            if r != "engine" and obj.get("fen"):
                 adopted = self.authoritative_fen(obj["fen"], "hello")
                 if adopted:
                     with self.lock:
-                        if not self.state.get("fen"):
-                            self.state["fen"] = adopted
-            if r != "engine" and obj.get("viewSide") and obj["viewSide"] != old_view:
-                print("[bridge] orientasi papan iQOO:",
-                      "Putih bawah" if obj["viewSide"] == "w" else "Hitam bawah (terbalik)",
+                        changed = adopted != self.state.get("fen")
+                        self.state["fen"] = adopted
+                        old_view = self.state.get("viewSide")
+                    if changed:
+                        print("[bridge] FEN state diperbarui dari bukti fisik:",
+                              adopted, flush=True)
+                    resync_fen = adopted
+            if r != "engine" and self.state.get("viewSide") and self.state["viewSide"] != old_view:
+                print("[bridge] orientasi papan iQOO (dari bukti fisik):",
+                      "Putih bawah" if self.state["viewSide"] == "w" else "Hitam bawah",
                       flush=True)
             if resync_fen:
                 msg = {"type": "resync", "fen": resync_fen}
@@ -388,9 +431,8 @@ class Bridge:
                 send_text(sock, {"type": "side", "side": self.state["side"]})
                 print("[bridge] -> side saat hello:", self.state["side"], flush=True)
             # Agen belum terkalibrasi ATAU menyimpan quad lama/meleset dari versi
-            # sebelumnya → kirim quad otoritatif (satu sumber kebenaran geometri).
-            cal = obj.get("calibrated")
-            uncalibrated = cal is False or (isinstance(cal, str) and cal.lower() == "false")
+            # sebelumnya → kirim quad + FEN otoritatif (satu sumber kebenaran).
+            uncalibrated = not is_cal
             stale_quad = not quad_is_authoritative(obj.get("quad", ""))
             if r != "engine" and (uncalibrated or stale_quad) and self.state.get("fen"):
                 send_text(sock, calibrate_msg(self.state["fen"], self.state.get("side")))
@@ -440,7 +482,12 @@ class Bridge:
                         self.state["fen"] = fen
                 else:
                     self.request_resync(sock)
-            print("[bridge]", typ, obj.get("uci") or obj.get("message") or "", flush=True)
+            msg = obj.get("message") or ""
+            print("[bridge]", typ, obj.get("uci") or msg, flush=True)
+            if typ == "status" and ("FEN tidak cocok" in msg
+                                    or "Okupansi papan tak cocok" in msg
+                                    or "Verifikasi tak cocok" in msg):
+                self.self_heal_calibration(msg[:60])
         else:
             print("[bridge] pesan:", obj, flush=True)
 
@@ -541,8 +588,13 @@ class Handler(socketserver.BaseRequestHandler):
                 side = obj.get("side") or b.state.get("side")
                 if side in ("w", "b"):
                     b.state["side"] = side
-                if arena is not None:
-                    msg = calibrate_msg(obj.get("fen") or b.state.get("fen"), side)
+                fen_req = obj.get("fen")
+                if fen_req:
+                    # FEN dari caller tetap wajib dibuktikan 64/64 oleh frame fisik.
+                    fen_req = b.authoritative_fen(fen_req, "POST /calibrate")
+                fen = fen_req or b.state.get("fen")
+                if arena is not None and fen:
+                    msg = calibrate_msg(fen, side)
                     try:
                         send_text(arena, msg)
                         sent = True
@@ -575,7 +627,7 @@ class Handler(socketserver.BaseRequestHandler):
                 obj = json.loads(body.decode("utf-8") or "{}")
                 fen = obj.get("fen", "")
                 b = self.server.bridge
-                occ_match, bad = None, []
+                occ_match, bad, obs = None, [], None
                 if fen and not obj.get("force"):
                     obs = fresh_occupancy(b)
                     if obs is None:
@@ -596,8 +648,14 @@ class Handler(socketserver.BaseRequestHandler):
                         return
                 with b.lock:
                     b.state["fen"] = fen
+                    vs = board_occ.orientation_from_obs(obs, fen) if obs else None
+                    if vs:
+                        b.state["viewSide"] = vs
                 if occ_match is not None:
                     print("[bridge] FEN diterima (okupansi 64/64):", fen, flush=True)
+                if obj.get("force"):
+                    print("[bridge] PERINGATAN: POST /fen force=true melewati gerbang 64/64",
+                          flush=True)
                 if fen:
                     b.request_resync()
                 resp = json.dumps({"ok": bool(fen), "match": occ_match}).encode()

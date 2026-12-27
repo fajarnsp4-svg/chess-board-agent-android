@@ -102,3 +102,49 @@ def occupancy_str(board):
     return ''.join('.' if not board.piece_at(chess.square(c, 7 - r))
                    else ('W' if board.piece_at(chess.square(c, 7 - r)).color else 'B')
                    for r in range(8) for c in range(8))
+
+
+START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
+def orientation_from_obs(obs, fen):
+    """Warna di baris bawah layar dari bukti 64/64 observasi fisik vs FEN.
+
+    board_occ.occupancy() memakai LOGICAL=[BR,BL,TL,TR] (Hitam bawah), jadi:
+      - obs == expected(fen)          → 'b' (Hitam bawah)
+      - obs[::-1] == expected(fen)    → 'w' (Putih bawah)
+    Ambigu / tak ada yang eksak 64/64 → None (jangan pernah menebak).
+    """
+    exp = expected(fen)
+    if len(obs) != 64 or len(exp) != 64:
+        return None
+    if obs == exp:
+        return 'b'
+    if obs[::-1] == exp:
+        return 'w'
+    return None
+
+
+def reconstruct_fen(obs, prev_fen=None):
+    """Turunkan FEN otoritatif HANYA dari bukti okupansi 64/64 + legalitas catur.
+
+    Urutan bukti (satu-satunya, tanpa ambang/tebakan):
+      1) satu-satunya transisi legal 1/2 ply dari prev_fen (bila ada),
+      2) satu-satunya transisi legal 1/2 ply dari posisi awal (pembuka),
+    bila keduanya menghasilkan FEN berbeda → ambigu → None (minta FEN otoritatif).
+    """
+    candidates = []
+    for base in ([prev_fen, START_FEN] if prev_fen else [START_FEN]):
+        if not base:
+            continue
+        try:
+            b = chess.Board(base)
+        except Exception:
+            continue
+        if not b.is_valid():
+            continue
+        tr = unique_transition(base, obs, max_ply=2)
+        if tr:
+            candidates.append(tr[1])
+    uniq = set(candidates)
+    return next(iter(uniq)) if len(uniq) == 1 else None

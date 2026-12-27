@@ -15,7 +15,6 @@ import board_occ
 
 GRID = 384
 CELL = 48
-FEN = "rnbqkbnr/pppppppp/8/8/8/6P1/PPPPPP1P/RNBQKBNR b KQkq - 0 1"
 QUAD_N = board_occ.QUAD_N
 
 
@@ -85,12 +84,12 @@ def frame_signature(img, logical):
     return np.array(cell_feats, dtype=np.float32)
 
 
-def verify(img, w, h, label):
+def verify(img, w, h, fen, label):
     q = scale_normalized_quad(QUAD_N, w, h)
     assert np.all(np.isfinite(q))
     assert np.all(q[:, 0] >= -1) and np.all(q[:, 0] <= w + 1)
     assert np.all(q[:, 1] >= -1) and np.all(q[:, 1] <= h + 1)
-    exp = board_occ.expected(FEN)
+    exp = board_occ.expected(fen)
     scores = {}
     for wb in (True, False):
         occ = occupancy(img, logical_corners(q, wb))
@@ -99,20 +98,28 @@ def verify(img, w, h, label):
     match = max(scores.values())
     sig = frame_signature(img, logical_corners(q, white_bottom))
     assert np.all(np.isfinite(sig)), "signature mengandung NaN/Inf"
+    vs = board_occ.orientation_from_obs(occupancy(img, logical_corners(q, False)), fen)
     print(f"[{label}] {w}x{h} quad={np.round(q.ravel(),1).tolist()} "
           f"Putih bawah={scores[True]}/64 Hitam bawah={scores[False]}/64 "
-          f"→ {'Putih' if white_bottom else 'Hitam'} bawah, signature={sig.shape} finite")
+          f"→ {'Putih' if white_bottom else 'Hitam'} bawah, "
+          f"orientasi frame={vs}, signature={sig.shape} finite")
     assert match == 64, f"{label}: kalibrasi ditolak ({match}/64)"
-    assert not white_bottom, f"{label}: orientasi salah"
+    assert not white_bottom and vs == 'b', f"{label}: orientasi salah"
 
 
 def main():
     img = cv2.imread('/root/opencode/chess-agent/last_frame.jpg')
     assert img is not None, "last_frame.jpg tidak ada"
     ph, pw = img.shape[:2]
-    verify(img, pw, ph, "preview")
+    # FEN otoritatif DITURUNKAN dari frame nyata (bukan string basi yang di-hardcode)
+    obs = board_occ.occupancy(img)
+    fen = board_occ.reconstruct_fen(obs)
+    assert fen, "FEN tak dapat dibuktikan unik dari frame nyata"
+    assert board_occ.expected(fen) == obs
+    print("[FEN otoritatif dari frame nyata]", fen)
+    verify(img, pw, ph, fen, "preview")
     full = cv2.resize(img, (1080, 2358), interpolation=cv2.INTER_LINEAR)
-    verify(full, 1080, 2358, "frame penuh")
+    verify(full, 1080, 2358, fen, "frame penuh")
     # Konsistensi quad STB (preview) dengan QUAD_N
     q = scale_normalized_quad(QUAD_N, pw, ph)
     assert np.allclose(q, board_occ.QUAD, atol=0.2), "QUAD_N ≠ board_occ.QUAD"
