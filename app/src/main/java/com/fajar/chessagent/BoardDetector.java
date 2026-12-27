@@ -564,7 +564,9 @@ public final class BoardDetector {
         } finally {
             kernel.release(); mean.release(); blocks.release(); corr.release();
         }
-        if (bestS <= 0 || bestCoarse < 8f) return null;
+        // Bidak menutupi sebagian petak sehingga korelasi checker kasar bisa serendah
+        // ~4 pada papan asli; penyempurnaan presisi di bawah yang memutuskan.
+        if (bestS <= 0 || bestCoarse < 2f) return null;
 
         Mat sx = new Mat(), sy = new Mat();
         double[] gx = new double[bw], gy = new double[bh];
@@ -841,7 +843,10 @@ public final class BoardDetector {
     private static boolean validQuad(float[] q, int W, int H) {
         double area = quadArea(q);
         if (area < 0.04 * W * H || area > 0.98 * W * H) return false;
-        if (squareness(q) < 0.55) return false;
+        // Papan di layar hampir persegi (perspektif ringan). Ambang longgar 0,55
+        // menerima quad yang kebablasan ke bawah (~0,76, tinggi 1,24x lebar),
+        // sehingga gestur jatuh di luar baris bawah papan. Tolak quad < 0,85.
+        if (squareness(q) < 0.85) return false;
         for (int i = 0; i < 8; i += 2) {
             if (q[i] < -0.05 * W || q[i] > 1.05 * W) return false;
             if (q[i + 1] < -0.05 * H || q[i + 1] > 1.05 * H) return false;
