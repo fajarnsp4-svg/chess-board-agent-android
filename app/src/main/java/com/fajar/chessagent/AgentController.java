@@ -85,8 +85,14 @@ public final class AgentController {
         if (instance != null) instance.stop();
         AgentSettings.setStbUrl(ctx, url);
         AgentSettings.setWhiteBottom(ctx, whiteBottom);
+        if (!BoardDetector.init()) {
+            status("OpenCV gagal dimuat");
+            return;
+        }
         instance = new AgentController(ctx, url, whiteBottom);
         instance.running = true;
+        ScreenCaptureService.resetCaptureSource();
+        AgentAccessibilityService.startCaptureLoop();
         status("Agen starting → " + url);
         instance.connect();
     }
@@ -99,6 +105,8 @@ public final class AgentController {
         if (c.ws != null) c.ws.close(1000, "stop");
         c.ws = null;
         OverlayController.hide();
+        AgentAccessibilityService.stopCaptureLoop();
+        ScreenCaptureService.resetCaptureSource();
         instance = null;
         status("Agen dihentikan");
     }

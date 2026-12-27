@@ -44,6 +44,9 @@ public final class ScreenCaptureService extends Service {
     public static volatile long previewSeq = 0;
     /** Ukuran frame penuh sebelum downscale (untuk memetakan hasil auto-detect ke lastFrame). */
     public static volatile int lastFrameFullW = 0, lastFrameFullH = 0;
+    /** True setelah Accessibility.takeScreenshot berhasil: MediaProjection diabaikan. */
+    public static volatile boolean useAccessibilityCapture = false;
+    private static volatile boolean a11ySourceReported = false;
 
     private MediaProjection projection;
     private MediaProjection.Callback projectionCallback;
@@ -105,6 +108,7 @@ public final class ScreenCaptureService extends Service {
                 Image image = imgReader.acquireLatestImage();
                 if (image == null) return;
                 lastTs = now;
+                if (useAccessibilityCapture) { image.close(); return; }
                 try {
                     Image.Plane plane = image.getPlanes()[0];
                     java.nio.ByteBuffer buf = plane.getBuffer();
@@ -143,6 +147,44 @@ public final class ScreenCaptureService extends Service {
             stopSelf();
         }
         return START_NOT_STICKY;
+    }
+
+    /** Terima frame dari AccessibilityService.takeScreenshot (seluruh layar, lintas app). */
+    public static void onScreenshotFrame(Bitmap bmp) {
+        if (bmp == null) return;
+        useAccessibilityCapture = true;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        if (!a11ySourceReported) {
+            a11ySourceReported = true;
+            AgentController.status("Sumber frame: Accessibility.takeScreenshot (" + w + "x" + h + ")");
+        }
+        Bitmap argb = bmp.hasAlpha() || bmp.getConfig() != Bitmap.Config.ARGB_8888
+                ? bmp.copy(Bitmap.Config.ARGB_8888, false) : bmp;
+        int[] px = new int[w * h];
+        argb.getPixels(px, 0, w, 0, 0, w, h);
+        byte[] rgba = new byte[w * h * 4];
+        for (int i = 0; i < px.length; i++) {
+            int p = px[i];
+            rgba[i * 4]     = (byte) ((p >> 16) & 0xff);
+            rgba[i * 4 + 1] = (byte) ((p >> 8) & 0xff);
+            rgba[i * 4 + 2] = (byte) (p & 0xff);
+            rgba[i * 4 + 3] = (byte) ((p >> 24) & 0xff);
+        }
+        Mat mat = new Mat(h, w, CvType.CV_8UC4);
+        mat.put(0, 0, rgba);
+        try {
+            AgentController.onFrame(mat, w, h);
+            updatePreview(mat, w, h);
+        } catch (Throwable t) {
+            AgentController.status("Frame aksesibilitas error: " + t.getMessage());
+        } finally {
+            mat.release();
+        }
+    }
+
+    public static void resetCaptureSource() {
+        useAccessibilityCapture = false;
+        a11ySourceReported = false;
     }
 
     private static volatile long previewTs = 0;

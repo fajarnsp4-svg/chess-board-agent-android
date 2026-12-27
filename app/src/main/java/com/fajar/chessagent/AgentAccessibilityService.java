@@ -2,21 +2,95 @@ package com.fajar.chessagent;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.graphics.Bitmap;
 import android.graphics.Path;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
 
-/** Eksekutor input: tap/drag bidak tanpa root lewat gesture aksesibilitas. */
+/** Eksekutor input (tap/drag) + sumber frame layar penuh lewat aksesibilitas, tanpa root. */
 public final class AgentAccessibilityService extends AccessibilityService {
     private static volatile AgentAccessibilityService instance;
+    private static volatile HandlerThread shotThread;
+    private static volatile Handler shotHandler;
+    private static volatile long lastFailLog = 0;
+    private static final Runnable shotTask = new Runnable() {
+        @Override public void run() {
+            AgentAccessibilityService s = instance;
+            if (s != null && AgentController.isRunning()) s.takeFrame();
+            Handler h = shotHandler;
+            if (h != null) h.postDelayed(this, 1100); // Android membatasi ~1 screenshot/detik
+        }
+    };
 
     public static boolean isEnabled() {
         return instance != null;
+    }
+
+    public static synchronized void startCaptureLoop() {
+        if (shotThread != null) return;
+        shotThread = new HandlerThread("chess-a11y-screenshots");
+        shotThread.start();
+        shotHandler = new Handler(shotThread.getLooper());
+        shotHandler.post(shotTask);
+    }
+
+    public static synchronized void stopCaptureLoop() {
+        Handler h = shotHandler;
+        if (h != null) h.removeCallbacksAndMessages(null);
+        shotHandler = null;
+        if (shotThread != null) {
+            shotThread.quitSafely();
+            shotThread = null;
+        }
+    }
+
+    private void takeFrame() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                takeScreenshot(r -> shotHandler.post(r), new TakeScreenshotCallback() {
+                    @Override public void onSuccess(ScreenshotResult result) {
+                        try {
+                            android.graphics.HardwareBuffer buf = result.getHardwareBuffer();
+                            Bitmap hw = Bitmap.wrapHardwareBuffer(buf, result.getColorSpace());
+                            if (hw != null) {
+                                ScreenCaptureService.onScreenshotFrame(hw);
+                                hw.recycle();
+                            }
+                            buf.close();
+                        } catch (Throwable t) {
+                            logShotError("wrap: " + t.getMessage());
+                        }
+                    }
+                    @Override public void onFailure(int errorCode) {
+                        logShotError("error " + errorCode);
+                    }
+                });
+            } else {
+                Bitmap bmp = takeScreenshot();
+                if (bmp != null) ScreenCaptureService.onScreenshotFrame(bmp);
+                else logShotError("null (API<30)");
+            }
+        } catch (Throwable t) {
+            logShotError(t.getMessage());
+        }
+    }
+
+    private static void logShotError(String msg) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastFailLog > 5000) {
+            lastFailLog = now;
+            AgentController.status("Aksesibilitas screenshot gagal: " + msg);
+        }
     }
 
     @Override
     public void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        startCaptureLoop();
     }
 
     @Override
@@ -28,6 +102,7 @@ public final class AgentAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         instance = null;
+        stopCaptureLoop();
         super.onDestroy();
     }
 

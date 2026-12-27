@@ -150,32 +150,24 @@ public final class MainActivity extends Activity implements AgentController.Stat
             Toast.makeText(this, "Izin overlay belum aktif (matikan centang atau beri izin)", Toast.LENGTH_LONG).show();
             return;
         }
-        // Android 14+: paksa tangkap seluruh layar (bukan satu app saja) agar papan
-        // & aplikasi lawan tetap terlihat saat agen berpindah aplikasi.
-        android.content.Intent captureIntent = Build.VERSION.SDK_INT >= 34
-                ? mpm.createScreenCaptureIntent(
-                        android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
-                : mpm.createScreenCaptureIntent();
-        startActivityForResult(captureIntent, REQ_CAPTURE);
+        // Sumber frame = AccessibilityService.takeScreenshot (seluruh layar, lintas app),
+        // tidak bergantung MediaProjection / consent pilih app.
+        startAgentAndOverlay();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
-            String url = stbUrlEdit.getText().toString().trim();
-            boolean whiteBottom = sideSpinner.getSelectedItemPosition() == 0;
-            Intent i = new Intent(this, ScreenCaptureService.class);
-            i.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode);
-            i.putExtra(ScreenCaptureService.EXTRA_DATA, data);
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
-            else startService(i);
-            AgentController.start(this, url, whiteBottom);
-            AgentController.bringChessAppToFront(this);
-            if (overlayCheck.isChecked()) {
+    }
+
+    private void startAgentAndOverlay() {
+        String url = stbUrlEdit.getText().toString().trim();
+        boolean whiteBottom = sideSpinner.getSelectedItemPosition() == 0;
+        AgentController.start(this, url, whiteBottom);
+        AgentController.bringChessAppToFront(this);
+        if (overlayCheck.isChecked()) {
             OverlayController.show(this,
                     () -> {
-                        // Beri waktu user pindah ke app catur, lalu bekukan frame papan.
                         OverlayController.hide();
                         Toast.makeText(MainActivity.this,
                                 "Buka app catur sekarang — frame papan diambil 3 detik lagi…",
@@ -189,11 +181,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
                         }, 3000);
                     },
                     AgentController::requestAutoCalibrate,
-                    () -> {
-                        AgentController.stop();
-                        stopService(new Intent(this, ScreenCaptureService.class));
-                    });
-        }
+                    () -> AgentController.stop());
         }
     }
 
