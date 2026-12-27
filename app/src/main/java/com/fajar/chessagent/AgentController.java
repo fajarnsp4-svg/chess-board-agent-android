@@ -24,6 +24,9 @@ import org.opencv.imgproc.Imgproc;
  *   STB -> HP : play / resync / calibrate
  */
 public final class AgentController {
+    /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
+    public static final String APP_VERSION = "1.0.42";
+
     public interface StatusListener {
         void onStatus(String message);
     }
@@ -529,7 +532,7 @@ public final class AgentController {
                     AgentSettings.screenCorners(c.app),
                     AgentSettings.captureWidth(c.app), AgentSettings.captureHeight(c.app))
                     : joinQuad(quadNorm);
-            diagLine(tag + " app=" + BuildConfig.VERSION_NAME
+            diagLine(tag + " app=" + APP_VERSION
                     + " full=" + w + "x" + h + " canon=" + cw + "x" + ch
                     + " preview=" + (ScreenCaptureService.lastFrame == null ? "null"
                         : ScreenCaptureService.lastFrame.getWidth() + "x"
