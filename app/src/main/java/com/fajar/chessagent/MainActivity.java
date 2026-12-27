@@ -69,7 +69,10 @@ public final class MainActivity extends Activity implements AgentController.Stat
     protected void onResume() {
         super.onResume();
         AgentController.setStatusListener(this);
-        appendStatus("Aksesibilitas: " + (isAccessibilityOn() ? "AKTIF" : "BELUM")
+        String ver;
+        try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Exception e) { ver = "?"; }
+        appendStatus("v" + ver + " | Aksesibilitas: " + (isAccessibilityOn() ? "AKTIF" : "BELUM")
                 + " | Overlay: " + (Settings.canDrawOverlays(this) ? "AKTIF" : "BELUM")
                 + " | Agen: " + (AgentController.isRunning() ? "JALAN" : "MATI"));
     }
