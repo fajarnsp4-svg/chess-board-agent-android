@@ -549,7 +549,9 @@ public final class BoardDetector {
             float[] refined = refineQuadWithGrid(gray, qSmall, bw, bh);
             float[] q = refined != null ? refined : qSmall;
             // Papan asli seluruhnya berwarna hangat (semua 64 petak); UI agen tidak.
-            Mat quadMask = new Mat();
+            // Harus dialokasikan seukuran mask; Mat kosong membuat fillConvexPoly
+            // menghasilkan ukuran yang tidak cocok dengan mask pada Core.bitwise_and.
+            Mat quadMask = new Mat(small.size(), CvType.CV_8UC1, new Scalar(0));
             try {
                 MatOfPoint poly = new MatOfPoint(
                         new Point(q[0], q[1]), new Point(q[2], q[3]),
