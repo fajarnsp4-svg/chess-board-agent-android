@@ -357,42 +357,39 @@ public final class AgentController {
         AgentController c = instance;
         if (c == null) return false;
         c.autoCalRequest = false; // percobaan sekali jalan; background tetap mencoba berkala
-        float[] quad = BoardDetector.findBoardCorners(frame);
-        if (quad == null) {
+        float[] approx = BoardDetector.findBoardCorners(frame);
+        if (approx == null) {
             status("Auto-kalibrasi: papan tidak terdeteksi (pakai kalibrasi manual 4 sudut)");
             toast(ctx.getApplicationContext(), "Auto-kalibrasi: papan tidak terdeteksi");
             return false;
         }
+        ChessRules ref = ChessRules.fromFen(fen);
+        // Selaraskan quad ke bukti okupansi eksak 64/64; findBoardCorners bisa
+        // meleset ~1% sehingga pita tepi 3 px terpotong dan skor turun ke ~41/64.
+        BoardDetector.Alignment al = BoardDetector.alignQuad(frame, approx, ref);
+        float[] quad = al.quad;
         StringBuilder qs = new StringBuilder();
         for (int i = 0; i < 8; i += 2) {
             if (qs.length() > 0) qs.append(' ');
             qs.append('(').append((int) quad[i]).append(',').append((int) quad[i + 1]).append(')');
         }
-        status("Papan terdeteksi: " + qs + " @ " + w + "x" + h);
+        status("Papan terdeteksi: " + qs + " @ " + w + "x" + h
+                + " (penyelarasan " + al.match + "/64)");
         try {
-            float[] logicalW = AgentSettings.logicalCorners(quad, true);
-            float[] logicalB = AgentSettings.logicalCorners(quad, false);
-            // Okupansi warna ('.'/'W'/'B') membedakan rotasi 180° secara langsung:
-            // Putih/Hitam berada di baris lawan, jadi skor kedua orientasi tak simetris.
-            ChessRules ref = ChessRules.fromFen(fen);
-            char[] occW = BoardDetector.occupancy(frame, logicalW);
-            char[] occB = BoardDetector.occupancy(frame, logicalB);
-            int scoreW = BoardDetector.occupancyMatch(occW, ref);
-            int scoreB = BoardDetector.occupancyMatch(occB, ref);
-            boolean wb = scoreW >= scoreB;
-            int match = Math.max(scoreW, scoreB);
-            status("Orientasi dari okupansi 64 petak: Putih bawah=" + scoreW
-                    + "/64, Hitam bawah=" + scoreB + "/64 → "
-                    + (wb ? "Putih bawah" : "Hitam bawah"));
-            if (match < 56) {
+            boolean wb = al.whiteBottom;
+            int match = al.match;
+            status("Orientasi dari okupansi 64 petak: "
+                    + (wb ? "Putih bawah" : "Hitam bawah") + " → " + match + "/64");
+            if (match != 64) {
                 status("Auto-kalibrasi: FEN tidak cocok dengan papan (okupansi "
                         + match + "/64); cek FEN / kalibrasi manual");
                 toast(ctx.getApplicationContext(), "Auto-kalibrasi: FEN tidak cocok ("
                         + match + "/64)");
                 return false;
             }
-            char[] occ = wb ? occW : occB;
-            BoardDetector.Signature sig = BoardDetector.frameSignature(frame, wb ? logicalW : logicalB);
+            float[] logical = AgentSettings.logicalCorners(quad, wb);
+            char[] occ = BoardDetector.occupancy(frame, logical);
+            BoardDetector.Signature sig = BoardDetector.frameSignature(frame, logical);
             AgentSettings.setScreenCorners(ctx, quad, w, h);
             AgentSettings.setWhiteBottom(ctx, wb);
             AgentSettings.setInitialFen(ctx, fen);

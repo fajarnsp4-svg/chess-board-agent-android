@@ -91,18 +91,22 @@ public final class BoardDetector {
     }
 
     private static Mat warp(Mat rgba, float[] logicalCorners) {
+        return warp(rgba, logicalCorners, GRID);
+    }
+
+    private static Mat warp(Mat rgba, float[] corners, int size) {
         Mat src = new Mat(4, 1, CvType.CV_32FC2);
-        src.put(0, 0, logicalCorners);
+        src.put(0, 0, corners);
         Mat dst = new Mat(4, 1, CvType.CV_32FC2);
         dst.put(0, 0, new float[]{
             0, 0,
-            GRID, 0,
-            GRID, GRID,
-            0, GRID
+            size, 0,
+            size, size,
+            0, size
         });
         Mat h = Imgproc.getPerspectiveTransform(src, dst);
         Mat out = new Mat();
-        Imgproc.warpPerspective(rgba, out, h, new Size(GRID, GRID), Imgproc.INTER_LINEAR);
+        Imgproc.warpPerspective(rgba, out, h, new Size(size, size), Imgproc.INTER_LINEAR);
         src.release(); dst.release(); h.release();
         return out;
     }
@@ -175,44 +179,141 @@ public final class BoardDetector {
      */
     public static char[] occupancy(Mat rgba, float[] logicalCorners) {
         if (!init()) throw new IllegalStateException("OpenCV gagal dimuat");
-        char[] out = new char[64];
         Mat warped = warp(rgba, logicalCorners);
         try {
-            for (int r = 0; r < 8; r++) {
-                for (int c = 0; c < 8; c++) {
-                    Mat cell = new Mat(warped, new Rect(c * CELL, r * CELL, CELL, CELL));
-                    Mat gray8 = new Mat();
-                    Imgproc.cvtColor(cell, gray8, Imgproc.COLOR_RGBA2GRAY);
-                    Mat gray = new Mat();
-                    gray8.convertTo(gray, CvType.CV_32F);
-                    double bg = 0;
-                    int n = 0;
-                    for (int y = 0; y < CELL; y++) {
-                        for (int x = 0; x < CELL; x++) {
-                            if (x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3) {
-                                bg += gray.get(y, x)[0]; n++;
-                            }
-                        }
-                    }
-                    bg /= Math.max(1, n);
-                    int dark = 0, bright = 0;
-                    for (int y = 0; y < CELL; y++) {
-                        for (int x = 0; x < CELL; x++) {
-                            double v = gray.get(y, x)[0];
-                            if (v < bg - 38) dark++;
-                            else if (v > bg + 38) bright++;
-                        }
-                    }
-                    double darkFrac = dark / (double) (CELL * CELL);
-                    double brightFrac = bright / (double) (CELL * CELL);
-                    out[r * 8 + c] = darkFrac > 0.18 ? 'B' : (brightFrac > 0.05 ? 'W' : '.');
-                    cell.release(); gray8.release(); gray.release();
-                }
-            }
+            return occupancyWarped(warped);
         } finally {
             warped.release();
         }
+    }
+
+    /** Okupansi dari citra yang sudah di-warp ke GRID x GRID. */
+    public static char[] occupancyWarped(Mat warped) {
+        char[] out = new char[64];
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                Mat cell = new Mat(warped, new Rect(c * CELL, r * CELL, CELL, CELL));
+                Mat gray8 = new Mat();
+                Imgproc.cvtColor(cell, gray8, Imgproc.COLOR_RGBA2GRAY);
+                Mat gray = new Mat();
+                gray8.convertTo(gray, CvType.CV_32F);
+                double bg = 0;
+                int n = 0;
+                for (int y = 0; y < CELL; y++) {
+                    for (int x = 0; x < CELL; x++) {
+                        if (x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3) {
+                            bg += gray.get(y, x)[0]; n++;
+                        }
+                    }
+                }
+                bg /= Math.max(1, n);
+                int dark = 0, bright = 0;
+                for (int y = 0; y < CELL; y++) {
+                    for (int x = 0; x < CELL; x++) {
+                        double v = gray.get(y, x)[0];
+                        if (v < bg - 38) dark++;
+                        else if (v > bg + 38) bright++;
+                    }
+                }
+                double darkFrac = dark / (double) (CELL * CELL);
+                double brightFrac = bright / (double) (CELL * CELL);
+                out[r * 8 + c] = darkFrac > 0.18 ? 'B' : (brightFrac > 0.05 ? 'W' : '.');
+                cell.release(); gray8.release(); gray.release();
+            }
+        }
         return out;
+    }
+
+    /**
+     * Penyelarasan sudut papan secara deterministik terhadap FEN yang diketahui.
+     * findBoardCorners bisa meleset ~1% sehingga pita tepi 3 px ikut terpotong
+     * dan okupansi turun drastis (mis. 41/64). Di sini satu-satunya kriteria
+     * adalah bukti eksak seluruh 64 petak ('.'/'W'/'B') — tanpa ambang atau
+     * tebakan: cari jendela [offset, ukuran] di sekitar quad terdeteksi yang
+     * menghasilkan kecocokan 64/64 untuk salah satu orientasi.
+     */
+    public static class Alignment {
+        public final float[] quad;      // [TL,TR,BR,BL] layar, sudah diselaraskan
+        public final boolean whiteBottom;
+        public final int match;
+
+        Alignment(float[] q, boolean wb, int m) {
+            quad = q; whiteBottom = wb; match = m;
+        }
+    }
+
+    public static Alignment alignQuad(Mat rgba, float[] approx, ChessRules ref) {
+        char[] exp = expectedOccupancy(ref);
+        float cx = 0, cy = 0;
+        for (int i = 0; i < 8; i += 2) { cx += approx[i]; cy += approx[i + 1]; }
+        cx /= 4; cy /= 4;
+        float[] outer = new float[8];
+        for (int i = 0; i < 8; i += 2) {
+            outer[i] = cx + (approx[i] - cx) * 1.12f;
+            outer[i + 1] = cy + (approx[i + 1] - cy) * 1.12f;
+        }
+        int PAD = 72, S = GRID + PAD;
+        Mat big = warp(rgba, outer, S);
+        Mat src = new Mat(4, 1, CvType.CV_32FC2);
+        src.put(0, 0, outer);
+        Mat dst = new Mat(4, 1, CvType.CV_32FC2);
+        dst.put(0, 0, new float[]{0, 0, S, 0, S, S, 0, S});
+        Mat inv = Imgproc.getPerspectiveTransform(dst, src).inv();
+        int bestScore = -1, bestOx = 0, bestOy = 0, bestSize = GRID;
+        boolean bestWb = true;
+        try {
+            int[] sizes = {376, 380, 384, 388, 392, 396};
+            for (int size : sizes) {
+                int lim = S - size;
+                for (int oy = 0; oy <= lim; oy += 4) {
+                    for (int ox = 0; ox <= lim; ox += 4) {
+                        Mat win = new Mat(big, new Rect(ox, oy, size, size));
+                        Mat std = new Mat();
+                        try {
+                            if (size != GRID) {
+                                Imgproc.resize(win, std, new Size(GRID, GRID), 0, 0, Imgproc.INTER_AREA);
+                            } else {
+                                std = win;
+                            }
+                            char[] occW = occupancyWarped(std);
+                            int sw = 0, sb = 0;
+                            for (int i = 0; i < 64; i++) {
+                                if (occW[i] == exp[i]) sw++;
+                                if (occW[63 - i] == exp[i]) sb++;
+                            }
+                            int sc = Math.max(sw, sb);
+                            if (sc > bestScore) {
+                                bestScore = sc; bestWb = sw >= sb;
+                                bestOx = ox; bestOy = oy; bestSize = size;
+                                if (sc == 64) break;
+                            }
+                        } finally {
+                            if (std != win) std.release();
+                            win.release();
+                        }
+                    }
+                    if (bestScore == 64) break;
+                }
+                if (bestScore == 64) break;
+            }
+        } finally {
+            big.release(); src.release(); dst.release(); inv.release();
+        }
+        // Petakan jendela terbaik kembali ke koordinat layar lewat homografi terbalik.
+        float[] q = new float[8];
+        double[][] pts = {
+            {bestOx, bestOy},
+            {bestOx + bestSize, bestOy},
+            {bestOx + bestSize, bestOy + bestSize},
+            {bestOx, bestOy + bestSize}
+        };
+        for (int i = 0; i < 4; i++) {
+            double x = pts[i][0], y = pts[i][1];
+            double w = inv.get(2, 0)[0] * x + inv.get(2, 1)[0] * y + inv.get(2, 2)[0];
+            q[i * 2] = (float) ((inv.get(0, 0)[0] * x + inv.get(0, 1)[0] * y + inv.get(0, 2)[0]) / w);
+            q[i * 2 + 1] = (float) ((inv.get(1, 0)[0] * x + inv.get(1, 1)[0] * y + inv.get(1, 2)[0]) / w);
+        }
+        return new Alignment(q, bestWb, bestScore);
     }
 
     /** Kelas okupansi ('.'/'W'/'B') dari satu bidak ChessRules. */
