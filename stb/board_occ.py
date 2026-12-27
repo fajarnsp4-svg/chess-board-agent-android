@@ -9,24 +9,33 @@ import chess
 import cv2
 import numpy as np
 
-QUAD = np.float32([0, 313, 410, 313, 410, 724, 0, 724]).reshape(4, 2)
+import board_geom
+from board_geom import CAP_W, CAP_H, QUAD_N, WHITE_BOTTOM, GRID, CELL
+
+QUAD = np.float32(board_geom.QUAD).reshape(4, 2)
 LOGICAL = np.float32([QUAD[2], QUAD[3], QUAD[0], QUAD[1]]).reshape(4, 2)
-M = cv2.getPerspectiveTransform(LOGICAL, np.float32([[0, 0], [384, 0], [384, 384], [0, 384]]))
+M = cv2.getPerspectiveTransform(LOGICAL,
+                                np.float32([[0, 0], [GRID, 0], [GRID, GRID], [0, GRID]]))
 SQUARES = ["%s%d" % ("abcdefgh"[i % 8], 8 - i // 8) for i in range(64)]
+_BORDER = np.ones((CELL, CELL), dtype=bool)
+_BORDER[3:-3, 3:-3] = False
 
 
 def occupancy(img):
-    """Baca keberadaan + warna bidak per petak; indeks 0 = a8, 63 = h1."""
-    w = cv2.warpPerspective(img, M, (384, 384), flags=cv2.INTER_LINEAR)
+    """Baca keberadaan + warna bidak per petak; indeks 0 = a8, 63 = h1.
+
+    Identik dengan BoardDetector.occFromGray di APK agen: pita tepi 3 px
+    dihitung sekali, dark<bg-38 → 'B', bright>bg+38 → 'W'.
+    """
+    w = cv2.warpPerspective(img, M, (GRID, GRID), flags=cv2.INTER_LINEAR)
+    g = cv2.cvtColor(w, cv2.COLOR_BGR2GRAY).astype(float)
     out = []
     for r in range(8):
         for c in range(8):
-            s = w[r * 48:(r + 1) * 48, c * 48:(c + 1) * 48]
-            g = cv2.cvtColor(s, cv2.COLOR_BGR2GRAY).astype(float)
-            bg = np.concatenate([g[:3, :].ravel(), g[-3:, :].ravel(),
-                                 g[:, :3].ravel(), g[:, -3:].ravel()]).mean()
-            dark = float((g < bg - 38).mean())
-            bright = float((g > bg + 38).mean())
+            s = g[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL]
+            bg = float(s[_BORDER].mean())
+            dark = float((s < bg - 38).mean())
+            bright = float(((s >= bg - 38) & (s > bg + 38)).mean())
             out.append('B' if dark > 0.18 else ('W' if bright > 0.05 else '.'))
     return ''.join(out)
 

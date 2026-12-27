@@ -32,7 +32,21 @@ import sys
 import threading
 import time
 
+import board_geom
+
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# Quad otoritatif ter-normalisasi (0..1) — satu-satunya sumber kebenaran geometri
+# papan iQOO, dipakai baik oleh gerbang FEN STB maupun kalibrasi di APK agen.
+QUAD_N_STR = ",".join("%.6f" % v for v in board_geom.QUAD_N)
+
+
+def calibrate_msg(fen, side):
+    msg = {"type": "calibrate", "quad": QUAD_N_STR}
+    if fen:
+        msg["fen"] = fen
+    if side in ("w", "b"):
+        msg["side"] = side
+    return msg
 
 
 def recv_exact(sock, n):
@@ -83,7 +97,6 @@ def send_text(sock, obj):
 
 FRAME_PATH = "/root/opencode/chess-agent/last_frame.jpg"
 try:
-    sys.path.insert(0, "/root/opencode/chess-agent")
     import board_occ
 except Exception as _e:
     board_occ = None
@@ -358,6 +371,13 @@ class Bridge:
                     and self.state["side"] != obj.get("side"):
                 send_text(sock, {"type": "side", "side": self.state["side"]})
                 print("[bridge] -> side saat hello:", self.state["side"], flush=True)
+            # Agen belum terkalibrasi → kirim quad otoritatif (bukan biarkan agen
+            # menebak sudut papan dari kontur/color periodicity).
+            cal = obj.get("calibrated")
+            uncalibrated = cal is False or (isinstance(cal, str) and cal.lower() == "false")
+            if r != "engine" and uncalibrated and self.state.get("fen"):
+                send_text(sock, calibrate_msg(self.state["fen"], self.state.get("side")))
+                print("[bridge] -> calibrate (quad otoritatif) saat hello", flush=True)
             side = self.state.get("side")
             if obj.get("fen") and side in ("w", "b"):
                 print("[bridge] agen sebagai", "putih" if side == "w" else "hitam",
@@ -504,11 +524,7 @@ class Handler(socketserver.BaseRequestHandler):
                 if side in ("w", "b"):
                     b.state["side"] = side
                 if arena is not None:
-                    msg = {"type": "calibrate"}
-                    if obj.get("fen"):
-                        msg["fen"] = obj["fen"]
-                    if side in ("w", "b"):
-                        msg["side"] = side
+                    msg = calibrate_msg(obj.get("fen") or b.state.get("fen"), side)
                     try:
                         send_text(arena, msg)
                         sent = True
