@@ -156,6 +156,7 @@ public final class AgentController {
         status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
         android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
         if (bmp != null) {
+            uploadDebugFrame(c.app, bmp);
             Mat m = bitmapToRgba(bmp);
             try {
                 boolean ok = autoCalibrate(c.app, m, bmp.getWidth(), bmp.getHeight(),
@@ -168,6 +169,30 @@ public final class AgentController {
         } else {
             toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
         }
+    }
+
+    /** Kirim frame terakhir ke STB (POST /frame) untuk diagnostik visual deteksi papan. */
+    private static void uploadDebugFrame(Context ctx, android.graphics.Bitmap bmp) {
+        AgentController c = instance;
+        if (c == null || c.stbUrl == null) return;
+        String url = c.stbUrl;
+        if (!url.startsWith("ws")) return;
+        final String httpUrl = "http" + url.substring(2).replace("/ws", "/frame");
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, bos);
+            byte[] jpg = bos.toByteArray();
+            bos.close();
+            okhttp3.RequestBody body = okhttp3.RequestBody.create(
+                    okhttp3.MediaType.parse("image/jpeg"), jpg);
+            okhttp3.Request req = new okhttp3.Request.Builder().url(httpUrl).post(body).build();
+            c.client.newCall(req).enqueue(new okhttp3.Callback() {
+                @Override public void onFailure(okhttp3.Call call, java.io.IOException e) { }
+                @Override public void onResponse(okhttp3.Call call, okhttp3.Response resp) {
+                    resp.close();
+                }
+            });
+        } catch (Throwable ignored) { }
     }
 
     private static void toast(Context ctx, String msg) {

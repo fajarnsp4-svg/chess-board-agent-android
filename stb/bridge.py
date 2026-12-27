@@ -279,6 +279,23 @@ class Handler(socketserver.BaseRequestHandler):
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
                 return
+            if req.startswith("POST /frame HTTP"):
+                length = int(headers.get("content-length", "0"))
+                body = extra
+                while len(body) < length:
+                    chunk = recv_exact(sock, length - len(body))
+                    if not chunk: break
+                    body += chunk
+                try:
+                    with open("/root/opencode/chess-agent/last_frame.jpg", "wb") as f:
+                        f.write(body[:length])
+                    print("[bridge] frame disimpan:", len(body[:length]), "byte", flush=True)
+                except Exception as e:
+                    print("[bridge] gagal simpan frame:", e, flush=True)
+                resp = b'{"ok":true}'
+                sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                return
             if req.startswith("POST /play HTTP"):
                 length = int(headers.get("content-length", "0"))
                 body = extra
