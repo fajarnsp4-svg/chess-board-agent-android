@@ -244,6 +244,9 @@ class Bridge:
         elif typ == "get_fen":
             send_text(sock, {"type": "fen", "fen": self.state["fen"] or ""})
         elif typ in ("played", "status", "error"):
+            if typ == "played" and obj.get("fen"):
+                with self.lock:
+                    self.state["fen"] = obj["fen"]
             print("[bridge]", typ, obj.get("uci") or obj.get("message") or "", flush=True)
         else:
             print("[bridge] pesan:", obj, flush=True)
@@ -306,6 +309,64 @@ class Handler(socketserver.BaseRequestHandler):
                 if uci:
                     self.server.bridge.send_play(uci, obj.get("fen"), "http")
                 resp = json.dumps({"ok": bool(uci)}).encode()
+                sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                return
+            if req.startswith("POST /calibrate HTTP"):
+                length = int(headers.get("content-length", "0"))
+                body = extra
+                while len(body) < length:
+                    body += recv_exact(sock, length - len(body))
+                obj = json.loads(body.decode("utf-8") or "{}")
+                b = self.server.bridge
+                with b.lock:
+                    arena = b.arena
+                sent = False
+                if arena is not None:
+                    msg = {"type": "calibrate"}
+                    if obj.get("fen"):
+                        msg["fen"] = obj["fen"]
+                    try:
+                        send_text(arena, msg)
+                        sent = True
+                    except Exception:
+                        pass
+                resp = json.dumps({"ok": sent}).encode()
+                sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                return
+            if req.startswith("POST /snapshot HTTP"):
+                b = self.server.bridge
+                with b.lock:
+                    arena = b.arena
+                sent = False
+                if arena is not None:
+                    try:
+                        send_text(arena, {"type": "snapshot"})
+                        sent = True
+                    except Exception:
+                        pass
+                resp = json.dumps({"ok": sent}).encode()
+                sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
+                return
+            if req.startswith("POST /fen HTTP"):
+                length = int(headers.get("content-length", "0"))
+                body = extra
+                while len(body) < length:
+                    body += recv_exact(sock, length - len(body))
+                obj = json.loads(body.decode("utf-8") or "{}")
+                fen = obj.get("fen", "")
+                b = self.server.bridge
+                with b.lock:
+                    b.state["fen"] = fen
+                    arena = b.arena
+                if fen and arena is not None:
+                    try:
+                        send_text(arena, {"type": "resync", "fen": fen})
+                    except Exception:
+                        pass
+                resp = json.dumps({"ok": bool(fen)}).encode()
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
                 return
