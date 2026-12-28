@@ -5,6 +5,8 @@ APK agen catur **tanpa root** yang membaca papan dari layar app catur lain (lint
 Versi: **1.0.56** (`versionCode 58`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
+> **Dokumentasi lengkap seluruh sistem (agen iQOO, agen STB, agen Mi 17, operasional & pengembangan) terkumpul di satu folder: [`stb/docs/README.md`](stb/docs/README.md)** — identik dengan `/root/opencode/chess-agent/docs/` di STB, memudahkan sesi chat OpenCode lain melanjutkan pengembangan.
+
 ## Arsitektur
 
 ```text
@@ -97,5 +99,6 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | `stb/bridge.py`, `stb/board_geom.py`, `stb/board_occ.py` | agent bridge WebSocket + otoritas FEN/quad + okupansi 64/64 |
 | `stb/diag.py`, `stb/test_end_to_end.py`, `stb/verify_*.py` | diagnostik & verifikasi kalibrasi |
 | `stb/mi17_webview_bridge.py`, `stb/mi17_engine_loop.py` | CDP WebView + loop otomatis iQOO ↔ STB ↔ Mi 17 |
-| `stb/chess-bridge.service`, `stb/chess-engine.service`, `stb/README.md` | unit systemd auto-start + dokumentasi operasional sisi STB |
+| `stb/README.md`, `stb/docs/*.md` | dokumentasi terpusat (iQOO, STB, Mi 17, runbook, pengembangan) — sinkron dengan `/root/opencode/chess-agent/docs/` |
+| `stb/chess-bridge.service`, `stb/chess-engine.service` | unit systemd auto-start bridge + engine loop |
 | `app/src/test/.../ChessRulesTest.java` | tes perft & UCI |
