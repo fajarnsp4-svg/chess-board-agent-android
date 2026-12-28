@@ -824,7 +824,45 @@ class Bridge:
                     # SharedPreferences): satu-satunya bukti orientasi adalah frame
                     # fisik 64/64 di authoritative_fen / POST /fen.
             if r != "engine" and obj.get("fen"):
-                adopted = self.authoritative_fen(obj["fen"], "hello")
+                claimed_hello = obj["fen"]
+                with self.lock:
+                    state_hello = self.state.get("fen")
+                adopted = self.authoritative_fen(claimed_hello, "hello")
+                # Agen baru Start (auto-kalibrasi) bisa mengirim hello FEN awal
+                # sementara frame STB masih menampilkan papan partai sebelumnya
+                # (22:45:51: claimed & state sama-sama posisi awal, tapi frame
+                # membuktikan `state + b2b3` usang → Stockfish membuang e7e5).
+                # Bila claimed & state sepakat dan frame cuma membuktikan tepat
+                # 1 langkah legal dari baseline bersama, pertahankan baseline,
+                # jangan dorong FEN basi ke iQOO/Mi17; minta snapshot baru.
+                def _key(f):
+                    p = (f or "").split()
+                    return tuple(p[:3]) if len(p) >= 3 else None
+                if (adopted and _key(claimed_hello) == _key(state_hello)
+                        and _key(adopted) != _key(state_hello)):
+                    one_ply = False
+                    try:
+                        b = chess.Board(state_hello)
+                        target = adopted.split()[0]
+                        for m in b.legal_moves:
+                            b.push(m)
+                            if b.board_fen() == target:
+                                one_ply = True
+                                b.pop()
+                                break
+                            b.pop()
+                    except ValueError:
+                        pass
+                    if one_ply:
+                        print("[bridge] hello: FEN 1-ply %s ditahan (claimed & state "
+                              "sepakat %s; frame kemungkinan basi), minta snapshot"
+                              % (adopted.split()[0], claimed_hello.split()[0]),
+                              flush=True)
+                        adopted = claimed_hello
+                        try:
+                            send_text(sock, {"type": "snapshot"})
+                        except Exception:
+                            pass
                 if adopted:
                     with self.lock:
                         changed = adopted != self.state.get("fen")
@@ -909,31 +947,42 @@ class Bridge:
             print("[bridge] hello role=", r, "from", sock.getpeername(), flush=True)
         elif typ == "opponent_move":
             uci = obj.get("uci")
+            claimed_opp = obj.get("fen")
             with self.lock:
                 prev = self.state.get("fen")
-            fen = self.authoritative_fen(obj.get("fen"), "opponent_move")
-            # Frame yang masih menampilkan posisi SEBELUM langkah (mis. self-heal baru
-            # saja mereset state ke posisi awal) membuat authoritative_fen
-            # memilih `state (64/64)` dan membuang `uci` lawan. Minta satu
-            # frame baru dan terima HANYA bila frame itu membuktikan prev+uci;
-            # jangan pernah menebak FEN dari uci tanpa bukti fisik.
-            if fen and prev and uci and fen.split()[0] == prev.split()[0]:
+            # Agen hanya memancarkan opponent_move setelah okupansi deterministik
+            # 64/64 dari screenshot-nya. Cache last_frame.jpg di STB bisa tertinggal
+            # 1 frame (auto-kalibrasi / awal partai), sehingga authoritative_fen
+            # memilih `state (64/64)` = posisi SEBELUM langkah dan langkah lawan
+            # hilang (kasus b2b3 22:42:20, e2e4 22:51:21). Bila klaim agen tepat
+            # = prev + uci yang legal, terima klaim 64/64 itu (bukan tebakan dari
+            # uci); kalau tidak, minta frame baru & terima hanya bila membuktikan
+            # prev + uci.
+            expected = None
+            if prev and uci:
                 try:
                     board = chess.Board(prev)
                     move = chess.Move.from_uci(uci)
                     if move in board.legal_moves:
                         board.push(move)
-                        expected = board.fen().split()[0]
-                    else:
-                        expected = None
+                        expected = board.fen()
                 except ValueError:
                     expected = None
-                if expected:
+            fen = self.authoritative_fen(claimed_opp, "opponent_move")
+            if expected and (not fen or fen.split()[0] == prev.split()[0]):
+                cf = (claimed_opp or "").split()
+                ef = expected.split()
+                if len(cf) >= 3 and cf[:3] == ef[:3]:
+                    fen = expected
+                    print("[bridge] opponent_move", uci,
+                          "diterima dari klaim agen 64/64 = prev+uci (frame STB basi)",
+                          flush=True)
+                else:
                     obs2 = fresh_occupancy(self, timeout=0.7)
                     recheck = (self.authoritative_fen(None, "opponent_move:frame-baru",
                                                       obs=obs2)
                                if obs2 is not None else None)
-                    if recheck and recheck.split()[0] == expected:
+                    if recheck and recheck.split()[0] == expected.split()[0]:
                         fen = recheck
                     else:
                         print("[bridge] lawan", uci,
