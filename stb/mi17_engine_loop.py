@@ -318,6 +318,17 @@ def main():
                         if webview_side == "b":
                             deadline = time.time() + 12
                             while time.time() < deadline:
+                                # Sisi/FEN/agent bisa berubah saat iQOO pindah
+                                # partai (mis. Putih→Hitam 1 dtk setelah setup).
+                                # Jangan menunggu 12 dtk penuh dengan snapshot
+                                # lama: keluar lebih awal agar loop utama segera
+                                # setup ulang sesuai state terbaru.
+                                now_st = get_state(base)
+                                if (now_st.get("side") != side
+                                        or not now_st.get("agent")
+                                        or now_st.get("hold")
+                                        or not same_position(now_st.get("fen"), fen)):
+                                    break
                                 cur = cmd_state(cl)
                                 # Sisi CPU di WebView = `side` (si agen),
                                 # BUKAN `webview_side` (= playerSide / lawan).
@@ -325,14 +336,12 @@ def main():
                                 if (auto_uci
                                         and cur.get("lastRecordedMover") == cur.get("cpuSide")
                                         and cur.get("lastRecordedUci") == auto_uci):
-                                    now_st = get_state(base)
-                                    if same_position(now_st.get("fen"), fen):
-                                        post_play(base, auto_uci)
-                                        pending_play = (placement, auto_uci,
-                                                        time.time(), 1)
-                                        print("[engine-loop] pembuka CPU -> play %s"
-                                              % auto_uci, flush=True)
-                                        break
+                                    post_play(base, auto_uci)
+                                    pending_play = (placement, auto_uci,
+                                                    time.time(), 1)
+                                    print("[engine-loop] pembuka CPU -> play %s"
+                                          % auto_uci, flush=True)
+                                    break
                                 time.sleep(0.25)
                         continue
 
