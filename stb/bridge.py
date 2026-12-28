@@ -1143,7 +1143,15 @@ class Bridge:
             # belum mendarat di iQOO (FEN 64/64 masih posisi sebelum play),
             # kirim ulang sekali saat hello. Tanpa ini last_play tersimpan di
             # bridge sementara engine loop sudah STOP → deadlock tak ada aksi.
-            if (r != "engine" and resync_fen and not self.replay_sent
+            # Replay HANYA pada reconnect transien dari agen yang sudah
+            # terkalibrasi, quad/orientasi otoritatif & frame 64/64 terbukti.
+            # Agen yang baru Start (auto-kalibrasi, is_cal=False) jangan
+            # pernah menggerakkan papan sebelum setup Mi 17 selesai
+            # (kasus 02:22:07: replay d2d4 saat Checkmate dibuka ulang).
+            replay_ready = (r != "engine" and not first_for_sock
+                            and not uncalibrated and not stale_quad
+                            and not stale_orient and self.engine_peer is not None)
+            if (replay_ready and resync_fen and not self.replay_sent
                     and self.last_play_placement
                     and time.time() - getattr(self, "last_play_ts", 0) < 20
                     and resync_fen.split()[0] == self.last_play_placement):
