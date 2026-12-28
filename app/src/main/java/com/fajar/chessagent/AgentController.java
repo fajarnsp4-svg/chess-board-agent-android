@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.51";
+    public static final String APP_VERSION = "1.0.52";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -783,6 +783,17 @@ public final class AgentController {
             switch (type) {
                 case "play": {
                     String uci = o.optString("uci", "");
+                    // Bridge dapat mengirim play yang sama 2x saat beberapa hello
+                    // berdekatan (replay). Gestur kedua membatalkan drag pertama
+                    // → fallback tap-tap pada bidak yang sudah berpindah.
+                    synchronized (lock) {
+                        if (awaitingBoard && pendingPlayMove != null
+                                && pendingPlayMove.uci().equalsIgnoreCase(uci)) {
+                            status("Play " + uci.toUpperCase()
+                                    + " diabaikan (gestur sudah berjalan)");
+                            break;
+                        }
+                    }
                     executePlay(uci);
                     break;
                 }
@@ -1048,7 +1059,19 @@ public final class AgentController {
                 // Gerbang awal: petak asal & tujuan berubah (overlay hanya ~0.08).
                 boolean placed = mv != null && chgMax >= 0.15f
                         && chg[mv.from] > 0.12f && chg[mv.to] > 0.12f;
-                if (placed) {
+                // Bukti okupansi 64/64 langsung: signatureDiff bisa kecil saat
+                // bidak sewarna berpindah, sehingga drag yang SUKSES sempat
+                // dianggap gagal lalu diikuti tap-tap pada bidak yang sudah pindah.
+                ChessRules.Move occMove = mv != null
+                        ? uniqueMoveFromOccupancy(state, occ) : null;
+                boolean occConfirms = occMove != null && occMove.uci().equals(mv.uci());
+                char fromColor = mv != null
+                        ? BoardDetector.occupancyOf(state.board[mv.from]) : '.';
+                boolean originVacated = mv != null && fromColor != '.'
+                        && occ[mv.from] != fromColor;
+                boolean originIntact = mv != null && fromColor != '.'
+                        && occ[mv.from] == fromColor;
+                if (placed || occConfirms || originVacated) {
                     ChessRules after = state.copy();
                     after.apply(mv);
                     char[] expAfter = BoardDetector.expectedOccupancy(after);
@@ -1093,11 +1116,17 @@ public final class AgentController {
                 // (v1.0.43 memangkas ini ke 2/3 frame → badai get_fen/resync).
                 if (motion < 0.02f) motionStable++;
                 else motionStable = 0;
-                int need = playRetryStage == 1 ? 8 : 4;
+                // Petak asal sudah kosong = drag jalan, frame belum membuktikan
+                // okupansi 64/64 final (animasi/highlight). Tunggu lebih lama,
+                // JANGAN tap-tap pada bidak yang baru pindah.
+                int need = originVacated ? 14 : (playRetryStage == 1 ? 8 : 4);
                 if (motionStable >= need) {
+                    // Fallback tap-tap HANYA bila bidak masih di petak asal dan
+                    // tujuan kosong (bukti deterministik drag benar-benar gagal).
                     // Orientasi sudah dipastikan dari warna bidak saat kalibrasi;
                     // membalik orientasi saat retry justru memicu 'played' palsu.
-                    if (mv != null && playRetryStage == 0) {
+                    if (mv != null && playRetryStage == 0
+                            && originIntact && occ[mv.to] != fromColor) {
                         playRetryStage = 1;
                         status("Drag " + mv.uci().toUpperCase() + " tak menempel; coba tap-tap");
                         performPlayGesture(mv, whiteBottom, true);
