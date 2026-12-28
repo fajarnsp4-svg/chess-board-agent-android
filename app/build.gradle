@@ -10,9 +10,22 @@ android {
         applicationId "com.fajar.chessagent"
         minSdk 26
         targetSdk 33
-        versionCode 51
-        versionName "1.0.49"
+        versionCode 53
+        versionName "1.0.51"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Kunci tanda tangan tetap (dikomit di repo) agar tiap build CI memiliki
+    // identitas yang sama: update APK tidak lagi ditolak Android karena
+    // "signature mismatch" (debug.keystore GitHub runner dibuat baru tiap job).
+    signingConfigs {
+        debug {
+            storeFile file("${rootDir}/debug-keystore.p12")
+            storeType "PKCS12"
+            storePassword "chessagent"
+            keyAlias "chessagent"
+            keyPassword "chessagent"
+        }
     }
 
     buildTypes {
@@ -22,6 +35,7 @@ android {
         }
         debug {
             debuggable true
+            signingConfig signingConfigs.debug
         }
     }
 
