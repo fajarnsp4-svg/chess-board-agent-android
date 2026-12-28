@@ -438,6 +438,10 @@ class Bridge:
         self.pending_play_ts = 0.0
         self.pending_play_fen = None
         self.play_confirmed_uci = None
+        # Konfirmasi settling 2 frame identik untuk opponent_move (lihat
+        # _opponent_settled); frame tengah drag bisa 64/64 tapi posisi antara.
+        self._prev_frame_obs = None
+        self._settled_obs = None
         # Kirim calibrate sekali per koneksi WebSocket arena baru: instance agen
         # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
         # SharedPreferences-nya sudah menyimpan kalibrasi yang valid.
@@ -602,6 +606,65 @@ class Bridge:
             print("[bridge] play %s terkonfirmasi papan fisik (%s)"
                   % (uci, got_place), flush=True)
         return confirmed
+
+    def note_frame(self):
+        """Catat okupansi frame baru; settled bila 2 frame berurutan identik."""
+        try:
+            obs = fresh_occupancy(self)
+        except Exception:
+            return
+        if obs is None:
+            return
+        with self.lock:
+            if getattr(self, "_prev_frame_obs", None) == obs:
+                self._settled_obs = obs
+            self._prev_frame_obs = obs
+
+    def _opponent_settled(self):
+        """True bila okupansi dibuktikan 2 frame identik (bukan animasi drag).
+
+        Kasus 02:15:00: pion d7→d5 lewat d6 menghasilkan frame 64/64 yang
+        tampak seperti d7d6 legal; 1 dtk kemudian frame settling membuktikan
+        d7d5. Terima opponent_move HANYA bila 2 frame berurutan sama, atau
+        snapshot konfirmasi berikutnya menghasilkan okupansi identik.
+        """
+        obs0 = fresh_occupancy(self)
+        if obs0 is None:
+            return False
+        with self.lock:
+            if getattr(self, "_settled_obs", None) == obs0:
+                return True
+            arena = self.arena
+        if arena is None:
+            return False
+        try:
+            mtime0 = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
+        except OSError:
+            mtime0 = 0
+        try:
+            send_text(arena, {"type": "snapshot"})
+        except Exception as e:
+            print("[bridge] snapshot settling gagal:", e, flush=True)
+            return False
+        deadline = time.time() + 1.2
+        fresh = False
+        while time.time() < deadline:
+            try:
+                if os.path.exists(FRAME_PATH) and os.path.getmtime(FRAME_PATH) > mtime0:
+                    fresh = True
+                    break
+            except OSError:
+                pass
+            time.sleep(0.04)
+        if not fresh:
+            return False
+        obs1 = fresh_occupancy(self)
+        with self.lock:
+            self._prev_frame_obs = obs1
+            if obs1 == obs0:
+                self._settled_obs = obs1
+                return True
+        return False
 
     def play_for(self, fen, source="opponent"):
         uci = None
@@ -1117,6 +1180,11 @@ class Bridge:
         elif typ == "opponent_move":
             uci = obj.get("uci")
             claimed_opp = obj.get("fen")
+            if not self._opponent_settled():
+                print("[bridge] lawan", uci,
+                      "DITOLAK (frame belum settling 2x; kemungkinan animasi drag)",
+                      flush=True)
+                return
             with self.lock:
                 prev = self.state.get("fen")
             # Agen hanya memancarkan opponent_move setelah okupansi deterministik
@@ -1311,6 +1379,7 @@ class Handler(socketserver.BaseRequestHandler):
                     with open("/root/opencode/chess-agent/last_frame.jpg", "wb") as f:
                         f.write(body[:length])
                     print("[bridge] frame disimpan:", len(body[:length]), "byte", flush=True)
+                    self.server.bridge.note_frame()
                 except Exception as e:
                     print("[bridge] gagal simpan frame:", e, flush=True)
                 resp = b'{"ok":true}'
