@@ -953,11 +953,23 @@ class Bridge:
                 uci = self.state.get("last_play")
                 if uci:
                     try:
-                        if chess.Move.from_uci(uci) in chess.Board(resync_fen).legal_moves:
+                        # Replay HANYA bila papan fisik benar-benar masih di
+                        # posisi sebelum play (64/64). Kalau belum (animasi /
+                        # frame basi setelah reconnect), mengirim play menghasilkan
+                        # 62/64 e7:./B e5:B/. → self-heal + kalibrasi ulang
+                        # (kasus 01:48:02 e7e5 pada papan masih e2e4).
+                        obs_replay = fresh_occupancy(self)
+                        if (chess.Move.from_uci(uci) in chess.Board(resync_fen).legal_moves
+                                and obs_replay is not None
+                                and fen_matches(resync_fen, obs_replay)[0] == 64):
                             self.replay_sent = True
                             send_text(sock, {"type": "play", "uci": uci})
                             print("[bridge] -> replay play", uci,
                                   "(bestmove sebelum agen close)", flush=True)
+                        else:
+                            print("[bridge] replay play", uci,
+                                  "ditahan: papan fisik belum 64/64 sesuai FEN state",
+                                  flush=True)
                     except ValueError:
                         pass
             side = self.state.get("side")

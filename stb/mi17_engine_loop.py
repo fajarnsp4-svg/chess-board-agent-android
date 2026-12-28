@@ -301,6 +301,16 @@ def main():
                         configured_side = side
                         print("[engine-loop] WebView sudah sesuai playerSide=%s (FEN %s)"
                               % (webview_side, cur0["fen"]), flush=True)
+                    elif cur0["playerSide"] == webview_side:
+                        # Sisi sudah tepat: JANGAN resetGame(). Reset menghapus
+                        # riwayat/partai WebView dan memicu bestmove usang dari
+                        # pencarian lama (kasus 01:47:50 d8d5 hantu). Cukup
+                        # sinkronkan FEN otoritatif pada blok di bawah.
+                        configured_side = side
+                        last_opponent = None
+                        print("[engine-loop] sisi WebView sudah %s; lewati resetGame, "
+                              "sinkron FEN saja (WebView %s, bridge %s)"
+                              % (webview_side, cur0["fen"], fen), flush=True)
                     else:
                         res = json.loads(cmd_setup(cl, webview_side,
                                                    view_side or side))
@@ -411,6 +421,19 @@ def main():
                     ensure_foreground(direct, PKG, drop_cdp)
                     if c is None:
                         cl = cdp()
+                    # Gerbang terakhir sebelum Stockfish: FEN bridge & WebView
+                    # wajib masih sama. Bila berubah saat reconnect/resync,
+                    # jangan jalankan pencarian dari FEN basi (bestmove hantu).
+                    now_pre = get_state(base)
+                    cur_pre = cmd_state(cl)
+                    if (not same_position(now_pre.get("fen"), fen)
+                            or not same_position(cur_pre.get("fen"), fen)
+                            or activity_count(direct, PKG) > 1):
+                        print("[engine-loop] FEN berubah sebelum Stockfish; "
+                              "batalkan (bridge %s, WebView %s)"
+                              % (now_pre.get("fen"), cur_pre.get("fen")),
+                              flush=True)
+                        continue
                     start = (search_for != placement)
                     search_for = placement
                     try:
@@ -445,6 +468,13 @@ def main():
                                   "diharapkan %s, bridge %s"
                                   % (bm, out.get("fen"), exp.fen(),
                                      now_st.get("fen")), flush=True)
+                            # Bestmove sudah terlanjur dimainkan di WebView dari
+                            # FEN basi → kembalikan WebView ke FEN bridge agar
+                            # tak ada bidak hantu (kasus 01:47:50 d8d5/3q4).
+                            live_fen = now_st.get("fen")
+                            if live_fen:
+                                cmd_set_fen(cl, live_fen, webview_side,
+                                            view_side or webview_side)
                     else:
                         print("[engine-loop] game over", flush=True)
                     continue

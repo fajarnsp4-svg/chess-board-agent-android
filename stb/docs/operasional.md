@@ -58,6 +58,7 @@
 - **v1.0.57 (2026-12-29)** — Konfirmasi kanal R (`DARK_R_CONFIRM = -18`) pada klasifikasi bidak hitam di iQOO (`BoardDetector.occFromBlue`) & STB (`board_occ.occupancy_detail`) agar highlight hangat tak mengubah bidak putih jadi `'B'`; metrik `B/R/E` pada `[DIAG]` & log mismatch.
 - **v1.0.58 (2026-12-29)** — `DARK_R_CONFIRM = -12`: perbaiki regresi v1.0.57 yang menolak pion hitam nyata (`deltaR -16/-17` di `d6/e5/c7`) sehingga STB & APK sinkron kembali; unit test `occFromBlueDarkRConfirmKeepsRealBlackPawns`.
 - **v1.0.59 (2026-12-29)** — `DARK_R_CONFIRM = 0` + `DARK_B_OVERRIDE = -90`: perbaiki regresi v1.0.58 yang menolak raja Hitam `e8` di highlight skak merah (`B=-120,R=-3`, `f1b5`/Bb5+ → kalah timeout); `'B'` bila `deltaB < -40` dan (`deltaR < 0` atau `deltaB < -90`), highlight hangat pada bidak putih (`deltaR >= +16`, `deltaB >= -88`) tetap ditolak; unit test `occFromBlueDarkRZeroAndDeepBKeepBlackKingUnderCheckHighlight`.
+- **Pembersihan setup reconnect (2026-12-29, STB saja, APK v1.0.59 tak berubah)** — `mi17_engine_loop.py`: lewati `resetGame()` bila `playerSide` WebView sudah sesuai (cukup `cmd_set_fen`), gerbang ulang FEN bridge + WebView sebelum menjalankan Stockfish, dan kembalikan WebView ke FEN bridge bila bestmove terlanjur dimainkan dari FEN basi; `bridge.py`: `replay play` saat hello hanya bila okupansi fisik 64/64 sesuai FEN state. Menutup kasus `01:47:50 bestmove d8d5 tak sah` dan `01:48:02 replay play e7e5` pada papan yang masih `e2e4` (62/64 → kalibrasi ulang).
 
 ## Verifikasi cepat setelah perubahan
 
