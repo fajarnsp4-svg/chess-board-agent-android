@@ -205,19 +205,21 @@ public final class BoardDetector {
         Mat b8 = new Mat();
         Mat b = new Mat();
         Mat lap = new Mat();
+        Mat lap32 = new Mat();
         try {
             // warped = RGBA: kanal 2 = B. Kanal B hampir kebal terhadap
             // highlight cyan last-move yang menurunkan kanal R hingga -140.
             Core.extractChannel(warped, b8, 2);
             Imgproc.Laplacian(b8, lap, CvType.CV_64F);
             b8.convertTo(b, CvType.CV_32F);
+            lap.convertTo(lap32, CvType.CV_32F);
             float[] bv = new float[GRID * GRID];
             float[] lv = new float[GRID * GRID];
             b.get(0, 0, bv);
-            lap.get(0, 0, lv);
+            lap32.get(0, 0, lv);
             return occFromBlue(bv, lv);
         } finally {
-            b8.release(); b.release(); lap.release();
+            b8.release(); b.release(); lap.release(); lap32.release();
         }
     }
 
