@@ -1281,10 +1281,10 @@ class Bridge:
                         b_prev.pop()
                 except ValueError:
                     pass
-                print("[bridge] lawan", uci,
-                      "DITOLAK: frame fisik membuktikan",
-                      real_uci or "posisi lain", fen.split()[0], flush=True)
                 if real_uci:
+                    print("[bridge] lawan", uci,
+                          "DITOLAK: frame fisik membuktikan",
+                          real_uci, fen.split()[0], flush=True)
                     ok, _, why = self._confirm_opponent_fen(fen)
                     if not ok:
                         print("[bridge] lawan (bukti fisik)", real_uci,
@@ -1297,7 +1297,71 @@ class Bridge:
                     print("[bridge] lawan (bukti fisik):", real_uci,
                           "fen:", fen, flush=True)
                     self.play_for(fen, "opponent_move:frame")
-                return
+                    return
+                # Kasus d3e4: klaim agen = prev+uci (legal) tapi frame fisik STB
+                # masih membuktikan posisi prev (cache/race 1 frame). Jangan tolak
+                # keras; recheck frame baru terbatas sebelum menyerah.
+                if prev and fen.split()[0] == prev.split()[0]:
+                    print("[bridge] lawan", uci,
+                          "frame fisik masih posisi sebelum langkah; recheck frame baru",
+                          flush=True)
+                    for _ in range(2):
+                        obs2 = fresh_occupancy(self, timeout=0.8, force_new=True)
+                        recheck = (self.authoritative_fen(None, "opponent_move:frame-baru",
+                                                          obs=obs2)
+                                   if obs2 is not None else None)
+                        if not recheck:
+                            continue
+                        if expected and recheck.split()[0] == expected.split()[0]:
+                            fen = recheck
+                            print("[bridge] lawan", uci,
+                                  "dibuktikan frame fisik baru", fen.split()[0], flush=True)
+                            break
+                        if recheck.split()[0] != prev.split()[0]:
+                            fen = recheck
+                            # posisi lain yang nyata: coba petakan ke uci legal.
+                            real_uci2 = None
+                            try:
+                                b_prev2 = chess.Board(prev)
+                                for m in b_prev2.legal_moves:
+                                    b_prev2.push(m)
+                                    if b_prev2.board_fen() == fen.split()[0]:
+                                        real_uci2 = m.uci(); b_prev2.pop(); break
+                                    b_prev2.pop()
+                            except ValueError:
+                                pass
+                            if real_uci2:
+                                print("[bridge] lawan", uci,
+                                      "frame fisik membuktikan langkah lain", real_uci2,
+                                      "(bukan klaim", (uci or "") + ")", fen.split()[0],
+                                      flush=True)
+                                ok, _, why = self._confirm_opponent_fen(fen)
+                                if not ok:
+                                    print("[bridge] lawan (bukti fisik)", real_uci2,
+                                          "DITOLAK konfirmasi:", why, flush=True)
+                                    self.request_resync(sock)
+                                    return
+                                with self.lock:
+                                    self.state["last_opponent"] = real_uci2
+                                    self.state["fen"] = fen
+                                print("[bridge] lawan (bukti fisik):", real_uci2,
+                                      "fen:", fen, flush=True)
+                                self.play_for(fen, "opponent_move:frame")
+                                return
+                            print("[bridge] lawan", uci,
+                                  "DITOLAK: frame fisik membuktikan posisi lain",
+                                  fen.split()[0], flush=True)
+                            return
+                    if fen.split()[0] == prev.split()[0]:
+                        print("[bridge] lawan", uci,
+                              "DITOLAK: frame fisik masih posisi sebelum langkah (bukan bukti stabil)",
+                              flush=True)
+                        return
+                else:
+                    print("[bridge] lawan", uci,
+                          "DITOLAK: frame fisik membuktikan",
+                          "posisi lain", fen.split()[0], flush=True)
+                    return
             if expected and (not fen or fen.split()[0] == prev.split()[0]):
                 # Frame STB masih membuktikan posisi SEBELUM langkah (cache basi).
                 # Klaim agen 64/64 TIDAK boleh menimpa bukti fisik: kasus
