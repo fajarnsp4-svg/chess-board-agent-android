@@ -300,18 +300,22 @@ def main():
                         last_opponent = None
                         print("[engine-loop] setup sisi agen=%s -> WebView playerSide=%s (%s)"
                               % (side, webview_side, res), flush=True)
-                        # Bila agen jadi Putih, CPU WebView jalan lebih dulu → kirim pembuka.
-                        deadline = time.time() + 12
-                        while time.time() < deadline:
-                            cur = cmd_state(cl)
-                            if (cur["lastRecordedMover"] == cur["cpuSide"]
-                                    and cur["lastRecordedUci"]
-                                    and cur["moveCount"] > before.get("moveCount", 0)):
-                                post_play(base, cur["lastRecordedUci"])
-                                print("[engine-loop] pembuka CPU -> play %s"
-                                      % cur["lastRecordedUci"], flush=True)
-                                break
-                            time.sleep(0.25)
+                        # Bila agen jadi Putih (CPU WebView = Hitam), CPU jalan
+                        # lebih dulu → tunggu pembuka saat setup. Bila agen Hitam
+                        # tidak ada pembuka CPU: jangan menunggu 12 dtk sia-sia
+                        # (sumber delay awal partai 22:23:02–22:23:14).
+                        if webview_side == "b":
+                            deadline = time.time() + 12
+                            while time.time() < deadline:
+                                cur = cmd_state(cl)
+                                if (cur["lastRecordedMover"] == cur["cpuSide"]
+                                        and cur["lastRecordedUci"]
+                                        and cur["moveCount"] > before.get("moveCount", 0)):
+                                    post_play(base, cur["lastRecordedUci"])
+                                    print("[engine-loop] pembuka CPU -> play %s"
+                                          % cur["lastRecordedUci"], flush=True)
+                                    break
+                                time.sleep(0.25)
                         continue
 
                 # Orientasi papan mengikuti iQOO (viewSide = warna di baris bawah).
