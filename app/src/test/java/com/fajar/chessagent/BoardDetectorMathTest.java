@@ -176,10 +176,12 @@ public class BoardDetectorMathTest {
         assertEquals('W', m.occ[1]);  // dulu salah 'B' (deltaB -80, edge 45)
         assertEquals('.', m.occ[2]);  // highlight kosong tetap kosong
         assertEquals('.', m.occ[3]);
-        // Mode warisan (r == null) tetap identik dengan klasifier lama.
+        // Mode warisan (r == null) tetap identik dengan klasifier lama:
+        // highlight hangat membuat bidak putih (b8) DAN petak kosong (c8)
+        // sama-sama salah terbaca 'B'.
         char[] legacy = BoardDetector.occFromBlue(b, lap).occ;
         assertEquals('B', legacy[0]);
         assertEquals('B', legacy[1]);
-        assertEquals('.', legacy[2]);
+        assertEquals('B', legacy[2]);
     }
 }
