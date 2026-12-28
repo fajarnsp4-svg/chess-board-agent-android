@@ -7,10 +7,10 @@ Perangkat: **iQOO `192.168.50.84`** — **tanpa ADB**, tanpa root, tidak bisa di
 | Field | Nilai |
 | --- | --- |
 | Aplikasi | `com.fajar.chessagent`, `arm64-v8a`, `minSdk 26`, `targetSdk 33` |
-| Versi | **1.0.59** (`versionCode 61`), `APP_VERSION` di `AgentController.java` sinkron dengan `app/build.gradle` |
+| Versi | **1.0.60** (`versionCode 62`), `APP_VERSION` di `AgentController.java` sinkron dengan `app/build.gradle` |
 | Tanda tangan (SHA256) | `6A:6C:63:D3:22:5A:83:77:26:E2:0F:91:24:75:DB:95:E5:8D:6E:90:9C:0A:B8:D7:AE:2D:C0:A0:5D:8B:11:CB` |
 | Over-install | Aman (kunci tetap `debug-keystore.p12`); izin Accessibility/Overlay/MediaProjection tetap tersimpan |
-| Rilis | https://github.com/fajarnsp4-svg/chess-board-agent-android/releases/tag/v1.0.59 |
+| Rilis | https://github.com/fajarnsp4-svg/chess-board-agent-android/releases/tag/v1.0.60 |
 | APK lokal | `/tmp/opencode/apk_v1057/app-arm64-v8a-debug.apk` |
 
 ## Izin & UI
@@ -52,6 +52,7 @@ Perangkat: **iQOO `192.168.50.84`** — **tanpa ADB**, tanpa root, tidak bisa di
 | **v1.0.57** | Konfirmasi kanal R (`DARK_R_CONFIRM = -18`) pada klasifikasi bidak hitam di `BoardDetector.occFromBlue` & `board_occ.occupancy_detail` → highlight hangat tak lagi mengubah bidak putih jadi `'B'`; metrik `B/R/E` di `[DIAG]` & log mismatch (ambang -18 terlalu ketat untuk pion hitam `deltaR -16/-17`, digantikan v1.0.58) |
 | **v1.0.58** | `DARK_R_CONFIRM = -12` di `BoardDetector.java` + `board_occ.py`: perbaiki regresi v1.0.57 yang menolak pion hitam asli (`d6/e5/c7`) → klasifier STB & APK sinkron, highlight hangat tetap ditolak; unit test regresi `occFromBlueDarkRConfirmKeepsRealBlackPawns` (ambang -12 masih terlalu ketat untuk raja Hitam di skak Bb5+, digantikan v1.0.59) |
 | **v1.0.59** | `DARK_R_CONFIRM = 0` + `DARK_B_OVERRIDE = -90`: `'B'` bila `deltaB < -40` dan (`deltaR < 0` atau `deltaB < -90`) → raja Hitam `e8` di highlight skak merah (`B=-120,R=-3`) tetap `'B'`, `f1b5` (Bb5+) terbaca 64/64; unit test `occFromBlueDarkRZeroAndDeepBKeepBlackKingUnderCheckHighlight` |
+| **v1.0.60** | `requestAutoCalibrate()` tanpa delay 3,4 dtk saat `Start agen`: kalibrasi langsung dari frame segar (<1 dtk) atau frame berikutnya via `processCanonicalFrame()` (`lastAutoTry=0`), memakai quad + FEN + orientasi otoritatif STB |
 
 ## Catatan pengembangan
 

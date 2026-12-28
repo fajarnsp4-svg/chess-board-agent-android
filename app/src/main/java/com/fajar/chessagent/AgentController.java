@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.59";
+    public static final String APP_VERSION = "1.0.60";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -341,7 +341,7 @@ public final class AgentController {
                 AgentSettings.captureWidth(ctx), AgentSettings.captureHeight(ctx)));
     }
 
-    /** Buka app catur otomatis, tunggu tampil, lalu auto-kalibrasi dari frame segar. */
+    /** Buka app catur otomatis, lalu auto-kalibrasi segera (tanpa delay start). */
     public static void requestAutoCalibrate() {
         if (!isRunning()) { status("Agen belum jalan — tekan 'Start agen'"); return; }
         AgentController c = instance;
@@ -349,51 +349,58 @@ public final class AgentController {
         if (c.autoCalBusy) return;
         c.autoCalBusy = true;
         c.autoCalRequest = true;
+        c.lastAutoTry = 0;
         boolean opened = bringChessAppToFront(c.app);
         toast(c.app, opened
-                ? "Membuka app catur… kalibrasi otomatis dalam 3 detik"
-                : "Buka app catur manual — kalibrasi dalam 3 detik");
+                ? "Membuka app catur… kalibrasi otomatis"
+                : "Buka app catur manual — kalibrasi otomatis");
         status("Auto-kalibrasi diminta; tunjukkan papan catur di layar...");
-        MAIN.postDelayed(() -> {
-            ScreenCaptureService.requestFreshPreview();
-            MAIN.postDelayed(() -> {
-                try {
-                    android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
-                    if (bmp == null) {
-                        status("Auto-kalibrasi: belum ada frame tangkap layar");
-                        toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
-                        return;
-                    }
-                    float[] quad = c.pendingQuad != null ? c.pendingQuad : authoritativeQuad(c.app);
-                    if (quad == null) {
-                        status("Auto-kalibrasi: quad otoritatif dari STB belum diterima");
-                        return;
-                    }
-                    // Pesan calibrate dari STB saat hello sudah menerapkan orientasi +
-                    // quad otoritatif; jangan ulangi kalibrasi lokal yang rentan animasi.
-                    if (!c.autoCalRequest) {
-                        status("Auto-kalibrasi: orientasi otoritatif dari STB sudah diterapkan");
-                        return;
-                    }
-                    uploadDebugFrame(c.app, bmp);
-                    Mat m = previewMatForCalibration();
-                    if (m == null) {
-                        status("Auto-kalibrasi: frame kanonik belum tersedia");
-                        return;
-                    }
-                    try {
-                        autoCalibrate(c.app, m, m.width(), m.height(),
-                                c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app),
-                                quad);
-                    } finally { m.release(); }
-                } catch (Throwable t) {
-                    status("Auto-kalibrasi error: " + t.getMessage());
-                    toast(c.app, "Auto-kalibrasi error: " + t.getMessage());
-                } finally {
-                    c.autoCalBusy = false;
+        ScreenCaptureService.requestFreshPreview();
+        MAIN.post(() -> {
+            try {
+                // Frame segar (<1 dtk) dikalibrasi langsung; bila belum ada,
+                // processCanonicalFrame() memakai frame berikutnya segera saat
+                // tiba (lastAutoTry = 0), tanpa menunggu 3 detik.
+                long age = ScreenCaptureService.lastFrameAgeMs();
+                if (age < 0 || age > 1000) {
+                    status("Auto-kalibrasi: menunggu frame segar");
+                    return;
                 }
-            }, 1200);
-        }, 2200);
+                android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+                if (bmp == null) {
+                    status("Auto-kalibrasi: belum ada frame tangkap layar");
+                    toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
+                    return;
+                }
+                float[] quad = c.pendingQuad != null ? c.pendingQuad : authoritativeQuad(c.app);
+                if (quad == null) {
+                    status("Auto-kalibrasi: quad otoritatif dari STB belum diterima");
+                    return;
+                }
+                // Pesan calibrate dari STB saat hello sudah menerapkan orientasi +
+                // quad otoritatif; jangan ulangi kalibrasi lokal yang rentan animasi.
+                if (!c.autoCalRequest) {
+                    status("Auto-kalibrasi: orientasi otoritatif dari STB sudah diterapkan");
+                    return;
+                }
+                uploadDebugFrame(c.app, bmp);
+                Mat m = previewMatForCalibration();
+                if (m == null) {
+                    status("Auto-kalibrasi: frame kanonik belum tersedia");
+                    return;
+                }
+                try {
+                    autoCalibrate(c.app, m, m.width(), m.height(),
+                            c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app),
+                            quad);
+                } finally { m.release(); }
+            } catch (Throwable t) {
+                status("Auto-kalibrasi error: " + t.getMessage());
+                toast(c.app, "Auto-kalibrasi error: " + t.getMessage());
+            } finally {
+                c.autoCalBusy = false;
+            }
+        });
     }
 
     /** Kirim frame terakhir ke STB (POST /frame) untuk diagnostik visual deteksi papan. */

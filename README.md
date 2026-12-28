@@ -2,7 +2,7 @@
 
 APK agen catur **tanpa root** yang membaca papan dari layar app catur lain (lintas app), membuktikan langkah lawan dari okupansi fisik 64 petak, lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Bekerja bersama **STB agent bridge** dan (untuk CPU-vs-CPU) **Mi 17** yang menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full).
 
-Versi: **1.0.59** (`versionCode 61`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
+Versi: **1.0.60** (`versionCode 62`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
 > **Dokumentasi lengkap seluruh sistem (agen iQOO, agen STB, agen Mi 17, operasional & pengembangan) terkumpul di satu folder: [`stb/docs/README.md`](stb/docs/README.md)** — identik dengan `/root/opencode/chess-agent/docs/` di STB, memudahkan sesi chat OpenCode lain melanjutkan pengembangan.
@@ -20,7 +20,7 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 - **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json` agar restart tidak kehilangan riwayat. `calibrate` dikirim pada koneksi WS arena baru hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64 (kalau sudah otoritatif cukup `resync`, menghindari auto-kalibrasi ~14 dtk tiap reconnect). Klaim `opponent_move` deterministik 64/64 yang tepat = `prev + uci` legal diterima bila frame STB tertinggal 1 frame; `hello` menahan bukti 1-ply basi saat `claimed` & `state` sudah sepakat. Bila highlight skak/last-move meng-corrupt ≤2 petak (mismatch menetap, bukan bidak berbeda warna), bridge **menahan FEN terakhir** dan mengirim `resync` highlight-tolerant ke agen agar baseline-nya segar — tidak menebak langkah baru dari piksel rusak. Bila pola toleran yang sama menetap >6 dtk atau `DESYNC` gestur yang sama berulang ≥2 kali tanpa bukti 64/64, bridge masuk **HOLD**: berhenti memaksa FEN basi/`resync` dan menandai `/state` `hold:true` agar engine loop pause tanpa retry `play`; HOLD lepas otomatis begitu ada bukti fisik 64/64 baru (partai baru). Klaim `opponent_move`/`played` yang cocok 63/64 dengan satu warna bidak terbalik (`a7:W/B`) tetap diterima agar overlay highlight tak memandekkan deteksi ~44 dtk; kandidat ambigu dengan turn bertentangan memicu HOLD, bukan `resync ditahan` selamanya, dan `request_resync()` mencoba self-heal dari frame yang sama sebelum menahan.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat CDP, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); loop memakai `FLAG_ACTIVITY_REORDER_TO_FRONT` agar tidak membuat Activity/WebView duplikat. Sinkron FEN **tidak pernah mengisi `moveHistory` dengan state palsu** (itu memicu false "Remis (pengulangan 3x)" lewat `rebuildSeenPositions()`); fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama pemanggilan `sfPlan()`.
 
-## Pemakaian (v1.0.59)
+## Pemakaian (v1.0.60)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → tidak perlu uninstall; izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
 2. Di STB, bridge + engine loop berjalan otomatis lewat systemd (`stb/chess-bridge.service`, `stb/chess-engine.service`, `Restart=always`, aktif saat boot):
