@@ -184,4 +184,40 @@ public class BoardDetectorMathTest {
         assertEquals('B', legacy[1]);
         assertEquals('B', legacy[2]);
     }
+
+    @Test public void occFromBlueDarkRConfirmKeepsRealBlackPawns() {
+        // Regresi v1.0.57 (DARK_R_CONFIRM = -18): pion hitam nyata di d6
+        // ber-deltaB=-50, deltaR=-16, edge=19 (log 01:22:46, partai MACET)
+        // dan e5/c7 ber-deltaR=-16/-17 → salah kelas '.' → STB 61/64,
+        // resync ditahan, agen reconnect, Mi17 diam. v1.0.58 turun ke -12:
+        // pion hitam tetap 'B', highlight hangat (R=+40) tetap bukan 'B'.
+        int CELL = BoardDetector.CELL, GRID = BoardDetector.GRID;
+        float[] b = new float[GRID * GRID];
+        float[] r = new float[GRID * GRID];
+        float[] lap = new float[GRID * GRID];
+        for (int y = 0; y < GRID; y++) {
+            for (int x = 0; x < GRID; x++) {
+                int i = y * GRID + x;
+                int lx = x % CELL, ly = y % CELL;
+                boolean border = lx < 3 || lx >= CELL - 3 || ly < 3 || ly >= CELL - 3;
+                boolean inner = lx >= 8 && lx < CELL - 8 && ly >= 8 && ly < CELL - 8;
+                b[i] = 180f; r[i] = 180f;
+                if (inner) {
+                    int sq = (y / CELL) * 8 + (x / CELL);
+                    if (sq == 0) {           // a8: pion hitam nyata (B=-50, R=-16, edge=18)
+                        b[i] = 130f; r[i] = 164f;
+                        lap[i] = 40.5f;      // 1024 * 40.5 / 2304 = 18.0
+                    } else if (sq == 1) {    // b8: bidak putih pada highlight hangat
+                        b[i] = 100f; r[i] = 220f;
+                        lap[i] = ((lx + ly) % 2 == 0) ? 60f : -60f;
+                    }
+                }
+            }
+        }
+        BoardDetector.OccMetrics m = BoardDetector.occFromBlue(b, r, lap);
+        assertEquals(-50.0, m.bg[0], 0.01);
+        assertEquals(-16.0, m.red[0], 0.01);
+        assertEquals('B', m.occ[0]);  // -18 salah '.', -12 benar 'B'
+        assertEquals('W', m.occ[1]);
+    }
 }

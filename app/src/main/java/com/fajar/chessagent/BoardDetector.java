@@ -188,11 +188,13 @@ public final class BoardDetector {
      * Highlight hangat (kuning/merah/oranye pada petak skak atau last-move)
      * menekan kanal B hingga < -40 pada bidak PUTIH, tetapi kanal R justru
      * tetap terang/naik. Bidak hitam asli gelap di KEDUA kanal, jadi syarat
-     * `deltaR < -18` menolak false-'B' tanpa melonggarkan deteksi bidak hitam
-     * (deltaR bidak hitam pada frame nyata <= -21,7), empty, maupun highlight
-     * cyan (kanal B tidak berubah).
+     * `deltaR < -12` menolak false-'B' tanpa melonggarkan deteksi bidak hitam
+     * (deltaR pion hitam nyata mencapai -16/-17 pada log ≥60/64; bidak putih/
+     * empty ber-highlight hangat ber-deltaR >= +16), empty, maupun highlight cyan
+     * (kanal B tidak berubah). Ambang -18 (v1.0.57) terlalu ketat dan salah
+     * menolak pion hitam di d6/e5/c7 → regresi v1.0.58 perbaiki ke -12.
      */
-    public static final float DARK_R_CONFIRM = -18f;
+    public static final float DARK_R_CONFIRM = -12f;
 
     public static char[] occupancy(Mat rgba, float[] logicalCorners) {
         return occupancyMetrics(rgba, logicalCorners).occ;
@@ -286,7 +288,7 @@ public final class BoardDetector {
                 // Putih bawah menghasilkan delta=-41, edge=22 → previously
                 // salah kelas 'W' (63/64) dan mengunci whiteBottom lama sehingga
                 // semua gestur Putih dikirim ke koordinat Hitam bawah.
-                // Konfirmasi R (v1.0.57): deltaB < -40 + deltaR >= -18 berarti
+                // Konfirmasi R (v1.0.58): deltaB < -40 + deltaR >= -12 berarti
                 // kanal B ditekan highlight kuning/merah pada bidak PUTIH,
                 // bukan bidak hitam → jangan salah kelas 'B'.
                 boolean darkPiece = delta < -40

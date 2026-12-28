@@ -27,12 +27,14 @@ _BORDER[3:-3, 3:-3] = False
 # bg-48 memisahkan bidak hitam (dark>=0,214) dari bidak putih (dark<=0,165);
 # identik dengan BoardDetector di APK agen.
 DARK_DELTA = 48
-# Konfirmasi kanal R sebelum mengklasifikasikan 'B' dari kanal B (v1.0.57,
+# Konfirmasi kanal R sebelum mengklasifikasikan 'B' dari kanal B (v1.0.58,
 # identik dengan BoardDetector.DARK_R_CONFIRM): highlight hangat (kuning/merah
 # pada petak skak/last-move) menekan kanal B pada bidak PUTIH hingga < -40,
-# namun R tetap terang. Bidak hitam asli gelap di kedua kanal (deltaR <= -21,7
-# pada frame nyata), jadi ambang -18 menjaga semua bidak hitam tetap terbaca.
-DARK_R_CONFIRM = -18.0
+# namun R tetap terang (deltaR >= +16 pada log nyata). Pion hitam asli bisa
+# ber-deltaR = -16/-17 (e5 -16, c7 -17, d6 -16/-17 pada log >=60/64), sehingga
+# ambang -12 (v1.0.58; -18 di v1.0.57 terlalu ketat → d6:./B → resync gagal)
+# menolak false-'B' tanpa menolak bidak hitam mana pun.
+DARK_R_CONFIRM = -12.0
 
 
 def occupancy_detail(img):

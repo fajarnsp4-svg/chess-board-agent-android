@@ -8,7 +8,7 @@ Orkestrasi **CPU-vs-CPU**: agen gestur di **iQOO** (`192.168.50.84`, non-root, t
 docs/
 ├── README.md          ← indeks & prinsip bersama
 ├── arsitektur.md      ← topologi, alur 1 langkah, matriks otoritas, protokol WS/HTTP
-├── agen-iqoo.md       ← APK v1.0.57: capture, klasifikasi 64/64 (B+R), gestur, watchdog
+├── agen-iqoo.md       ← APK v1.0.58: capture, klasifikasi 64/64 (B+R), gestur, watchdog
 ├── agen-stb.md        ← bridge.py :8765, systemd, recovery highlight-tolerant
 ├── agen-mi17.md       ← WebView + Stockfish, CDP, foreground/fullscreen, __fenPly
 ├── operasional.md     ← runbook, log, troubleshooting, riwayat akar bug v1.0.52–56
