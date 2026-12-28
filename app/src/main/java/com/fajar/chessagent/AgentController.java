@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.53";
+    public static final String APP_VERSION = "1.0.54";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -330,6 +330,13 @@ public final class AgentController {
         return true;
     }
 
+    /** Quad otoritatif tersimpan (satu sumber kebenaran yang sama dengan STB). */
+    private static float[] authoritativeQuad(Context ctx) {
+        return AgentSettings.parseNormalizedQuad(AgentSettings.normalizedQuadString(
+                AgentSettings.screenCorners(ctx),
+                AgentSettings.captureWidth(ctx), AgentSettings.captureHeight(ctx)));
+    }
+
     /** Buka app catur otomatis, tunggu tampil, lalu auto-kalibrasi dari frame segar. */
     public static void requestAutoCalibrate() {
         if (!isRunning()) { status("Agen belum jalan — tekan 'Start agen'"); return; }
@@ -353,8 +360,15 @@ public final class AgentController {
                         toast(c.app, "Belum ada frame tangkap layar — aktifkan tangkap layar dulu");
                         return;
                     }
-                    if (c.pendingQuad == null) {
+                    float[] quad = c.pendingQuad != null ? c.pendingQuad : authoritativeQuad(c.app);
+                    if (quad == null) {
                         status("Auto-kalibrasi: quad otoritatif dari STB belum diterima");
+                        return;
+                    }
+                    // Pesan calibrate dari STB saat hello sudah menerapkan orientasi +
+                    // quad otoritatif; jangan ulangi kalibrasi lokal yang rentan animasi.
+                    if (!c.autoCalRequest) {
+                        status("Auto-kalibrasi: orientasi otoritatif dari STB sudah diterapkan");
                         return;
                     }
                     uploadDebugFrame(c.app, bmp);
@@ -366,7 +380,7 @@ public final class AgentController {
                     try {
                         autoCalibrate(c.app, m, m.width(), m.height(),
                                 c.pendingFen != null ? c.pendingFen : AgentSettings.initialFen(c.app),
-                                c.pendingQuad);
+                                quad);
                     } finally { m.release(); }
                 } catch (Throwable t) {
                     status("Auto-kalibrasi error: " + t.getMessage());
@@ -873,11 +887,7 @@ public final class AgentController {
                     try {
                         emitDiagnostic("permintaan-STB", m,
                                 m == null ? 0 : m.width(), m == null ? 0 : m.height(),
-                                pendingQuad != null ? pendingQuad : AgentSettings.parseNormalizedQuad(
-                                        AgentSettings.normalizedQuadString(
-                                                AgentSettings.screenCorners(app),
-                                                AgentSettings.captureWidth(app),
-                                                AgentSettings.captureHeight(app))),
+                                pendingQuad != null ? pendingQuad : authoritativeQuad(app),
                                 pendingFen != null ? pendingFen : currentFen(), true);
                     } finally {
                         if (m != null) m.release();
@@ -993,7 +1003,8 @@ public final class AgentController {
         int w = frame.width(), h = frame.height();
         // Kalibrasi HANYA dari quad otoritatif STB, tanpa deteksi sudut lokal.
         // Gagal (frame transien) → coba lagi tiap 1,5 dtk sampai bukti 64/64.
-        if (autoCalRequest && !autoCalBusy && pendingQuad != null) {
+        float[] calQuad = pendingQuad != null ? pendingQuad : authoritativeQuad(app);
+        if (autoCalRequest && !autoCalBusy && calQuad != null) {
             long now = System.currentTimeMillis();
             if (now - lastAutoTry >= 1500) {
                 lastAutoTry = now;
@@ -1001,7 +1012,7 @@ public final class AgentController {
                 try {
                     autoCalibrate(app, rgba, w, h,
                             pendingFen != null ? pendingFen : AgentSettings.initialFen(app),
-                            pendingQuad);
+                            calQuad);
                 } finally {
                     autoCalBusy = false;
                 }
