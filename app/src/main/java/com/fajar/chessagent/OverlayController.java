@@ -11,9 +11,10 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 
-/** Tombol mengambang Start/Stop (SYSTEM_ALERT_WINDOW): auto-kalibrasi sudah
- *  sepaket dengan Start, sehingga cukup satu tombol. Overlay TIDAK pernah
- *  hilang saat di-stop agar tetap bisa dikontrol kembali. */
+/** Tombol mengambang Start/Stop + tombol tutup "×" (SYSTEM_ALERT_WINDOW).
+ *  Auto-kalibrasi sudah sepaket dengan Start, sehingga cukup satu tombol aksi.
+ *  "×" menyembunyikan overlay dan menyimpan keputusan user: tidak muncul lagi
+ *  saat onResume / Start agen sampai diaktifkan kembali dari MainActivity. */
 public final class OverlayController {
     private static View view;
     private static Context appCtx;
@@ -23,32 +24,51 @@ public final class OverlayController {
     private OverlayController() {}
 
     public static boolean show(Context ctx, java.util.function.Consumer<Context> onToggle) {
+        return show(ctx, onToggle, false);
+    }
+
+    /** force=true dipakai saat user baru saja mengaktifkan kembali centang overlay. */
+    public static boolean show(Context ctx, java.util.function.Consumer<Context> onToggle, boolean force) {
         appCtx = ctx.getApplicationContext();
         onToggleStored = onToggle;
-        return showInternal();
+        return showInternal(force);
     }
 
     public static void showStored() {
         if (appCtx == null || onToggleStored == null) return;
-        showInternal();
+        showInternal(false);
     }
 
-    private static boolean showInternal() {
+    private static boolean showInternal(boolean force) {
         hide();
         final Context ctx = appCtx;
         if (ctx == null) return false;
+        if (!force && !AgentSettings.overlayVisible(ctx)) return false;
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(ctx)) return false;
         WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
         LinearLayout box = new LinearLayout(ctx);
-        box.setOrientation(LinearLayout.VERTICAL);
+        box.setOrientation(LinearLayout.HORIZONTAL);
         box.setBackgroundColor(Color.argb(210, 20, 23, 28));
-        box.setPadding(10, 10, 10, 10);
+        box.setPadding(6, 6, 6, 6);
+
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int pad = Math.round(8 * density);
 
         toggleBtn = new Button(ctx);
+        toggleBtn.setPadding(pad, pad / 2, pad, pad / 2);
         toggleBtn.setOnClickListener(v -> {
             if (onToggleStored != null) onToggleStored.accept(ctx);
         });
+
+        Button closeBtn = new Button(ctx);
+        closeBtn.setText("×");
+        closeBtn.setTextColor(Color.WHITE);
+        closeBtn.setBackgroundColor(Color.rgb(70, 75, 85));
+        closeBtn.setPadding(pad, pad / 2, pad, pad / 2);
+        closeBtn.setOnClickListener(v -> hideByUser());
+
         box.addView(toggleBtn);
+        box.addView(closeBtn);
         refresh();
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -68,6 +88,12 @@ public final class OverlayController {
             toggleBtn = null;
             return false;
         }
+    }
+
+    /** Tutup dari tombol "×": sembunyikan permanen sampai user aktifkan lagi. */
+    public static void hideByUser() {
+        if (appCtx != null) AgentSettings.setOverlayVisible(appCtx, false);
+        hide();
     }
 
     /** Perbarui label tombol Start/Stop mengikuti status agen (tanpa hide/show overlay). */

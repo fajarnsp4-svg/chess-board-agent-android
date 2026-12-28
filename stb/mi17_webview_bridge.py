@@ -21,6 +21,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -93,14 +94,19 @@ def find_devtools_socket(target):
 
 
 def foreground_ok(target):
+    """Satu-satunya fokus depan (sama dengan engine_loop.current_focus).
+
+    Jangan memakai baris `topResumedActivity` pertama: dalam mode floating/
+    freeform, `com.fajar.catur` tetap tercantum di topResumedActivity walau
+    mCurrentFocus sudah pindah ke app lain → onPause() mematikan Stockfish,
+    tapi pengecekan mengira app masih foreground.
+    """
     try:
-        out = adb(target, "shell", "dumpsys activity activities")
+        out = adb(target, "shell", "dumpsys window | grep mCurrentFocus")
     except subprocess.CalledProcessError:
         return None
-    for line in out.splitlines():
-        if "mResumedActivity" in line or "topResumedActivity" in line:
-            return PKG in line
-    return None
+    m = re.search(r"u0\s+([A-Za-z0-9_.$]+)/", out)
+    return (m.group(1) == PKG) if m else None
 
 
 class Cdp:
@@ -251,13 +257,29 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
         ep = {"r": 7 - chess.square_rank(b.ep_square), "c": chess.square_file(b.ep_square)}
     cpu_side = "b" if player_side == "w" else "w"
     vs = view_side or player_side
+    # sfPlan() di index.html memakai moveHistory.length < 6 untuk memilih
+    # profil opening 6 langkah pertama. Karena sinkron FEN dari iQOO wajib
+    # mengosongkan riwayat partai lama (caturGames), panjang moveHistory
+    # harus dipulihkan dari fullmove_number; kalau tidak, setiap posisi
+    # dianggap "opening" selamanya (ponder 5 dtk, minThinkMs 600) walau
+    # sudah langkah ke-20+. Isi placeholder state saat ini cukup karena
+    # engine-loop tidak memakai undo; hanya panjangnya yang relevan.
+    plies = min(12, (b.fullmove_number - 1) * 2 + (0 if b.turn == chess.WHITE else 1))
+    st_turn = "w" if b.turn else "b"
+    castling = {"wK": b.has_kingside_castling_rights(chess.WHITE),
+                "wQ": b.has_queenside_castling_rights(chess.WHITE),
+                "bK": b.has_kingside_castling_rights(chess.BLACK),
+                "bQ": b.has_queenside_castling_rights(chess.BLACK)}
+    placeholder = {
+        "board": rows, "turn": st_turn, "castling": castling, "ep": ep,
+        "halfmove": b.halfmove_clock, "fullmove": b.fullmove_number,
+        "lastMove": None, "prevCpuMove": None, "gameOver": b.is_game_over(),
+        "moveList": [],
+    }
     st = {
         "board": rows,
-        "turn": "w" if b.turn else "b",
-        "castling": {"wK": b.has_kingside_castling_rights(chess.WHITE),
-                     "wQ": b.has_queenside_castling_rights(chess.WHITE),
-                     "bK": b.has_kingside_castling_rights(chess.BLACK),
-                     "bQ": b.has_queenside_castling_rights(chess.BLACK)},
+        "turn": st_turn,
+        "castling": castling,
         "ep": ep,
         "halfmove": b.halfmove_clock,
         "fullmove": b.fullmove_number,
@@ -265,7 +287,7 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
         "prevCpuMove": None,
         "gameOver": b.is_game_over(),
         "moveList": [],
-        "moveHistory": [],
+        "moveHistory": [placeholder] * plies,
         "playerSide": player_side,
         "cpuSide": cpu_side,
         "viewSide": vs,

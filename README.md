@@ -2,7 +2,7 @@
 
 APK agen catur **tanpa root** yang membaca papan dari layar app catur lain (lintas app), membuktikan langkah lawan dari okupansi fisik 64 petak, lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Bekerja bersama **STB agent bridge** dan (untuk CPU-vs-CPU) **Mi 17** yang menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full).
 
-Versi: **1.0.54** (`versionCode 56`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
+Versi: **1.0.55** (`versionCode 57`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
 ## Arsitektur
@@ -15,10 +15,10 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 ```
 
 - **iQOO (non-root, tanpa ADB)**: agen mengubah 4 sudut papan (quad otoritatif dari STB) ke grid 8×8, membaca okupansi deterministik 64/64 memakai kanal B + Laplacian (identik dengan `BoardDetector.occFromBlue`), lalu mencocokkan papan teramati ke **satu langkah legal** dari FEN. Rokade, en passant, dan promosi terwakili otomatis; tidak bergantung pada OCR atau animasi.
-- **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json` agar restart tidak kehilangan riwayat. `calibrate` dikirim sekali per koneksi WS arena baru sehingga instance agen baru selalu menerima quad otoritatif walau kalibrasi sudah tersimpan.
+- **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json` agar restart tidak kehilangan riwayat. `calibrate` dikirim sekali per koneksi WS arena baru sehingga instance agen baru selalu menerima quad otoritatif walau kalibrasi sudah tersimpan. Bila highlight skak/last-move meng-corrupt ≤2 petak (mismatch menetap, bukan bidak berbeda warna), bridge **menahan FEN terakhir** dan mengirim `resync` highlight-tolerant ke agen agar baseline-nya segar — tidak menebak langkah baru dari piksel rusak dan tidak deadlock.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat CDP, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); loop memakai `FLAG_ACTIVITY_REORDER_TO_FRONT` agar tidak membuat Activity/WebView duplikat.
 
-## Pemakaian (v1.0.54)
+## Pemakaian (v1.0.55)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → tidak perlu uninstall; izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
 2. Di STB, jalankan bridge + engine loop:
@@ -32,7 +32,7 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
    - **1. Beri izin (Aksesibilitas + Overlay)**, isi alamat STB (`ws://192.168.50.106:8765/ws`) dan sisi agen bila perlu.
    - **2. Aktifkan tangkap layar** (MediaProjection). Ini **tidak** langsung menjalankan agen.
    - Tekan **「Start agen」** di overlay mengambang: Start sekaligus memicu auto-kalibrasi memakai quad + FEN + `viewSide` otoritatif dari STB, dan paket app catur dipelajari otomatis. Tidak ada kalibrasi 4 sudut, tombol Auto-kalibrasi terpisah, atau pemilih app catur manual.
-   - Overlay **「Start agen」/「Stop agen」** tetap tampil setelah Stop; Stop hanya menghentikan agen, bukan menutup tangkap layar.
+   - Overlay **「Start agen」/「Stop agen」** tetap tampil setelah Stop; Stop hanya menghentikan agen, bukan menutup tangkap layar. Tombol **「×」** di sampingnya menyembunyikan overlay (keputusan dipersistensi, tidak muncul lagi saat `onResume`/Start); tampilkan kembali lewat centang **「Tombol mengambang (overlay)」** di MainActivity.
 4. Buka app catur di iQOO dan biarkan di layar. Agen mendeteksi langkah lawan → STB/mi17_engine_loop menghitung balasan → agen men-drag bidak.
 
 ## Protokol WebSocket (`/ws`, JSON)

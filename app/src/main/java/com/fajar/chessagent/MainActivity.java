@@ -37,7 +37,12 @@ public final class MainActivity extends Activity implements AgentController.Stat
         sideSpinner = findViewById(R.id.sideSpinner);
         overlayCheck = findViewById(R.id.overlayCheck);
         statusText = findViewById(R.id.statusText);
-        overlayCheck.setChecked(true);
+        overlayCheck.setChecked(AgentSettings.overlayVisible(this));
+        overlayCheck.setOnCheckedChangeListener((v, checked) -> {
+            AgentSettings.setOverlayVisible(this, checked);
+            if (checked) ensureOverlay(true);
+            else OverlayController.hide();
+        });
 
         stbUrlEdit.setText(AgentSettings.stbUrl(this, "ws://192.168.50.106:8765/ws"));
         sideSpinner.setSelection(AgentSettings.whiteBottom(this) ? 0 : 1);
@@ -61,6 +66,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
     protected void onResume() {
         super.onResume();
         AgentController.setStatusListener(this);
+        overlayCheck.setChecked(AgentSettings.overlayVisible(this));
         String ver;
         try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
         catch (Exception e) { ver = "?"; }
@@ -83,11 +89,15 @@ public final class MainActivity extends Activity implements AgentController.Stat
         return list.contains(cn.flattenToString()) || list.contains(cn.flattenToShortString());
     }
 
-    /** Overlay Start/Stop selalu tersedia selama izin diberikan, walau agen sedang mati. */
+    /** Overlay Start/Stop tampil sesuai pilihan user (bisa ditutup lewat "×"). */
     private void ensureOverlay() {
+        ensureOverlay(false);
+    }
+
+    private void ensureOverlay(boolean force) {
         if (!Settings.canDrawOverlays(this)) return;
         if (OverlayController.isShown()) return;
-        OverlayController.show(this, AgentController::toggleAgent);
+        OverlayController.show(this, AgentController::toggleAgent, force);
     }
 
     private void requestPermissions() {

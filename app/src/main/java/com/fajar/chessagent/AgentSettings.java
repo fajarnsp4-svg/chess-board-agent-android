@@ -15,6 +15,7 @@ public final class AgentSettings {
     private static final String CAP_H = "cap_h";
     private static final String INITIAL_FEN = "initial_fen";
     private static final String CHESS_PKG = "chess_pkg"; // paket app catur pilihan user
+    private static final String OVERLAY_VISIBLE = "overlay_visible"; // izin user menampilkan tombol overlay
 
     private AgentSettings() {}
 
@@ -36,6 +37,15 @@ public final class AgentSettings {
 
     public static void setChessPackage(Context ctx, String pkg) {
         p(ctx).edit().putString(CHESS_PKG, pkg == null ? "" : pkg).apply();
+    }
+
+    /** Overlay Start/Stop bisa disembunyikan user; keputusan ini dipersistensi. */
+    public static boolean overlayVisible(Context ctx) {
+        return p(ctx).getBoolean(OVERLAY_VISIBLE, true);
+    }
+
+    public static void setOverlayVisible(Context ctx, boolean v) {
+        p(ctx).edit().putBoolean(OVERLAY_VISIBLE, v).apply();
     }
 
     public static boolean whiteBottom(Context ctx) {

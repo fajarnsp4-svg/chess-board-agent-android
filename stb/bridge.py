@@ -41,6 +41,10 @@ def print(*args, **kwargs):
     _orig_print("[%s]" % time.strftime("%H:%M:%S"), *args, **kwargs)
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# Jumlah maksimum petak yang boleh corrupt akibat highlight skak/last-move
+# pada jalur recovery toleran (lihat fen_tolerant_ok). Bukan pelonggaran
+# tebakan: 62+ petak lain tetap harus cocok 100% + transisi legal unik.
+HIGHLIGHT_MAX_BAD = 2
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
@@ -214,6 +218,62 @@ def fen_matches(fen, obs):
     return n, board_occ.diff(fen, obs)
 
 
+def highlight_bad_compatible(bad):
+    """Petak beda hanya acceptable bila bisa dijelaskan highlight, bukan bidak lain.
+
+    Highlight (merah skak / biru last-move) bisa menyembunyikan bidak
+    (obs='.', expected='W'/'B') atau memunculkan bintik gelap/tepi palsu
+    (obs='B'/'W', expected='.'). Tetapi TIDAK pernah membalik warna bidak
+    ('B' vs 'W') — kalau itu terjadi, posisi benar-benar berbeda dan
+    harus ditolak, bukan ditebak.
+    """
+    for item in bad:
+        try:
+            _, pair = item.split(":", 1)
+            o, e = pair.split("/", 1)
+        except ValueError:
+            return False
+        if o == e:
+            continue
+        if o == "." and e in ("W", "B"):
+            continue
+        if o in ("W", "B") and e == ".":
+            continue
+        return False
+    return True
+
+
+def fen_tolerant_ok(fen, obs, max_bad=HIGHLIGHT_MAX_BAD):
+    """Bukti fisik yang tahan highlight skak (≤2 petak corrupt).
+
+    Kasus nyata 2026-12-28 18:54: raja Putih d2 dalam skak → highlight
+    merah membuat d2 terbaca kosong (edge 2.9) dan tepi highlight di d3
+    memunculkan bidak hitam palsu (delta -43 vs ambang -40), sehingga
+    okupansi 62/64 tak pernah membuktikan FEN maupun transisi legal dan
+    bridge/agen mengunci diri dalam deadlock resync berjam-jam.
+    """
+    n, bad = fen_matches(fen, obs)
+    return n == 64 or (n >= 64 - max_bad and len(bad) <= max_bad
+                       and highlight_bad_compatible(bad))
+
+
+def tolerant_hold(base, obs_eff, max_bad=HIGHLIGHT_MAX_BAD):
+    """Bukti bahwa `base` masih berlaku walau ≤max_bad petak corrupt highlight.
+
+    TIDAK menebak langkah baru dari piksel yang rusak: bila beberapa langkah
+    legal juga kompatibel (mis. raja skak yang highlight-nya menimpa d2/d3),
+    kita hanya menahan FEN otoritatif terakhir dan meminta resync baseline
+    ke agen. Frame berikutnya yang bersih akan membuktikan posisi baru bila
+    memang ada langkah.
+    """
+    n, bad = fen_matches(base, obs_eff)
+    if n == 64:
+        return (base, [])
+    if n >= 64 - max_bad and len(bad) <= max_bad and highlight_bad_compatible(bad):
+        return (base, bad)
+    return None
+
+
 class UciEngine:
     """Driver UCI persisten (lokal di STB atau lewat ADB shell ke Mi 17)."""
 
@@ -372,8 +432,10 @@ class Bridge:
         elif self.engine_peer:
             send_text(self.engine_peer, {"type": "fen", "fen": fen})
             return  # engine peer akan mengirim {"type":"bestmove", ...}
+        elif getattr(self.args, "external", False):
+            return  # engine eksternal (mi17_engine_loop) menjawab lewat POST /play
         else:
-            reason = "mode eksternal: kirim POST /play atau ketik 'play <uci>' di stdin"
+            reason = "engine tak tersedia: kirim POST /play atau ketik 'play <uci>' di stdin"
         if uci:
             self.send_play(uci, fen, source)
         else:
@@ -418,11 +480,16 @@ class Bridge:
         # papan fisik sudah h8d8,h5f6 → agent reconnect & tak pernah mendeteksi).
         obs = fresh_occupancy(self)
         if fen and obs is not None:
-            n, _ = fen_matches(fen, obs)
+            n, bad = fen_matches(fen, obs)
             if n != 64:
-                print("[bridge] resync ditahan: FEN state %d/64 (bukan bukti fisik)" % n,
-                      flush=True)
-                return
+                if self.mismatch_persists(obs) and (
+                        fen_tolerant_ok(fen, obs) or fen_tolerant_ok(fen, obs[::-1])):
+                    print("[bridge] resync diizinkan (highlight-tolerant %d/64: %s)"
+                          % (n, ", ".join(bad[:4])), flush=True)
+                else:
+                    print("[bridge] resync ditahan: FEN state %d/64 (bukan bukti fisik)" % n,
+                          flush=True)
+                    return
         msg = {"type": "resync", "fen": fen}
         if side in ("w", "b"):
             msg["side"] = side
@@ -501,6 +568,7 @@ class Bridge:
         extra = [("riwayat#%d" % i, h) for i, h in enumerate(history[-HISTORY_MAX:])
                  if h not in (prev, claimed, board_occ.START_FEN)]
         variants = []
+        tolerant = False
         for bases in (primary, primary + extra):
             variants = []
             for vs, obs_eff in (("b", obs), ("w", obs[::-1])):
@@ -510,6 +578,22 @@ class Bridge:
             if len(variants) == 1:
                 break
         cands = cands if variants else {}
+        if not variants and self.mismatch_persists(obs) and prev:
+            # Highlight skak/last-move dapat meng-corrupt ≤2 petak (lihat
+            # fen_tolerant_ok). Tahan FEN otoritatif terakhir (bukan menebak
+            # langkah baru dari piksel rusak) dan minta resync baseline agen
+            # agar mismatch menetap tidak mengunci giliran CPU.
+            tol = []
+            for vs, obs_eff in (("b", obs), ("w", obs[::-1])):
+                held = tolerant_hold(prev, obs_eff)
+                if held:
+                    fen_h, bad_h = held
+                    proof_h = ("state + highlight-tolerant %d/64 (%s)" %
+                               (64 - len(bad_h), ",".join(bad_h)))
+                    tol.append((vs, obs_eff, (fen_h, proof_h)))
+            if len(tol) == 1:
+                variants = tol
+                tolerant = True
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
             self.mismatch_streak = 0
@@ -538,6 +622,14 @@ class Bridge:
                 self._save_state()
             print("[bridge] %s: FEN otoritatif [%s, %s bawah] -> %s"
                   % (source, proof, "Putih" if vs == 'w' else "Hitam", fen), flush=True)
+            if tolerant and arena is not None and time.time() - getattr(
+                    self, "last_tolerant_resync_ts", 0) > 10:
+                self.last_tolerant_resync_ts = time.time()
+                try:
+                    send_text(arena, {"type": "resync", "fen": fen, "side": vs})
+                    print("[bridge] -> resync highlight-tolerant: %s" % fen, flush=True)
+                except Exception:
+                    pass
             return fen
         for tag, f in (("state", prev), ("claimed", claimed)):
             if f:
