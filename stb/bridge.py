@@ -56,6 +56,11 @@ TOLERANT_HOLD_MAX_S = 6.0
 # = drag gagal berulang, bukan transient animasi.
 DESYNC_RETRY_LIMIT = 2
 DESYNC_WINDOW_S = 30.0
+# Frame animasi pion double-push (e2→e4 / d7→d5) sempat terbaca di petak
+# tengah (e3 / d6), lalu dikonfirmasi 1 ply → FEN 1 kotak diracik sebagai
+# otoritas dan meracuni bridge + WebView Mi 17. Kandidat yang mengandung
+# perpindahan pion WAJIB terbukti pada 2 frame berbeda sebelum diadopsi.
+PAWN_CONFIRM_WINDOW_S = 12.0
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
@@ -254,6 +259,20 @@ def highlight_bad_compatible(bad):
     return True
 
 
+def pawn_moved(prev, fen):
+    """True bila perbedaan prev -> fen melibatkan pion (rawan frame animasi)."""
+    if not prev or not fen:
+        return False
+    try:
+        a, b = chess.Board(prev), chess.Board(fen)
+    except ValueError:
+        return False
+    if a.board_fen() == b.board_fen():
+        return False
+    diff = set(a.piece_map().items()) ^ set(b.piece_map().items())
+    return any(p.piece_type == chess.PAWN for _, p in diff)
+
+
 def fen_tolerant_ok(fen, obs, max_bad=HIGHLIGHT_MAX_BAD):
     """Bukti fisik yang tahan highlight skak (≤2 petak corrupt).
 
@@ -392,6 +411,13 @@ class Bridge:
         self.desync_uci = None
         self.desync_ts = 0.0
         self.desync_count = 0
+        # Konfirmasi 2 frame untuk kandidat yang mengandung langkah pion,
+        # plus HOLD bila kandidat FEN ambigu menetap (turn bertentangan).
+        self.pawn_cand = None
+        self.pawn_frame_mtime = 0.0
+        self.pawn_seen_ts = 0.0
+        self.ambiguous_key = None
+        self.ambiguous_since = 0.0
         self.uci = None
         if args.sf or (args.adb and args.sf_remote):
             if args.adb:
@@ -439,6 +465,11 @@ class Bridge:
         self.desync_uci = None
         self.desync_ts = 0.0
         self.desync_count = 0
+        self.pawn_cand = None
+        self.pawn_frame_mtime = 0.0
+        self.pawn_seen_ts = 0.0
+        self.ambiguous_key = None
+        self.ambiguous_since = 0.0
 
     def _set_hold(self, reason):
         if not self.hold:
@@ -608,15 +639,33 @@ class Bridge:
                  if h not in (prev, claimed, board_occ.START_FEN)]
         variants = []
         tolerant = False
+        cands_by_vs = {}
         for bases in (primary, primary + extra):
             variants = []
+            cands_by_vs = {}
             for vs, obs_eff in (("b", obs), ("w", obs[::-1])):
                 cands = collect(obs_eff, bases)
+                cands_by_vs[vs] = cands
                 if len(cands) == 1:
                     variants.append((vs, obs_eff, next(iter(cands.values()))))
             if len(variants) == 1:
                 break
-        cands = cands if variants else {}
+        cands = cands_by_vs.get(variants[0][0], {}) if variants else {}
+        amb = cands if variants else max(cands_by_vs.values(), key=len)
+        if len(amb) > 1:
+            # Okupansi yang sama dibuktikan oleh ≥2 kandidat yang bertentangan
+            # (mis. turn 'b' dari state yang diracuni e2e3 vs turn 'w' dari
+            # posisi awal + e2e4,g8f6). Jangan menebak: tandai HOLD agar
+            # engine loop pause, bukan resync-ditahan selamanya.
+            akey = tuple(sorted(amb.keys()))
+            now = time.time()
+            if akey != self.ambiguous_key:
+                self.ambiguous_key = akey
+                self.ambiguous_since = now
+            elif now - self.ambiguous_since > TOLERANT_HOLD_MAX_S and not self.hold:
+                self._set_hold("kandidat FEN ambigu (%d, turn/riwayat bertentangan) "
+                               "pada %s; butuh bukti 64/64 / partai baru"
+                               % (len(amb), amb[next(iter(amb))][0].split()[0]))
         if not variants and self.mismatch_persists(obs) and prev:
             # Highlight skak/last-move dapat meng-corrupt ≤2 petak (lihat
             # fen_tolerant_ok). Tahan FEN otoritatif terakhir (bukan menebak
@@ -651,6 +700,28 @@ class Bridge:
                 tolerant = True
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
+            if pawn_moved(prev, fen):
+                # Konfirmasi 2 frame berbeda: frame animasi pion double-push
+                # di petak tengah (e3/d6) tak boleh mengunci FEN 1 kotak.
+                try:
+                    frame_mtime = os.path.getmtime(FRAME_PATH)
+                except OSError:
+                    frame_mtime = 0.0
+                now = time.time()
+                key = (fen.split()[0], fen.split()[1] if len(fen.split()) > 1 else "")
+                if (key != self.pawn_cand
+                        or not (0 < frame_mtime - self.pawn_frame_mtime)
+                        or now - self.pawn_seen_ts > PAWN_CONFIRM_WINDOW_S):
+                    self.pawn_cand = key
+                    self.pawn_frame_mtime = frame_mtime
+                    self.pawn_seen_ts = now
+                    # Simpan mtime frame pertama agar frame BERIKUTNYA
+                    # (mtime lebih baru) dapat mengonfirmasi kandidat ini.
+                    print("[bridge] kandidat pion menunggu konfirmasi frame "
+                          "berikutnya (anti-animasi 1 vs 2 petak): %s" % fen,
+                          flush=True)
+                    return None
+            self.pawn_cand = None
             self.mismatch_streak = 0
             if not tolerant:
                 self._clear_hold()
