@@ -16,13 +16,19 @@ Tidak perlu rebuild APK: memakai hook JS yang sudah ada di index.html.
 import argparse
 import json
 import re
+import subprocess
 import time
 import urllib.request
 
 import chess
 
-from mi17_webview_bridge import (Cdp, adb, cmd_cpu_move, cmd_feed, cmd_set_fen,
-                                 cmd_setup, cmd_state, cmd_view_side)
+from mi17_webview_bridge import (ADB_BIN, Cdp, adb, cmd_cpu_move, cmd_feed,
+                                 cmd_set_fen, cmd_setup, cmd_state, cmd_view_side)
+
+# Timestamp dtk di semua log agar latency terukur.
+_orig_print = print
+def print(*args, **kwargs):
+    _orig_print("[%s]" % time.strftime("%H:%M:%S"), *args, **kwargs)
 
 PKG = "com.fajar.catur"
 
@@ -49,6 +55,27 @@ def leads_to(pre_fen, uci, post_fen):
     except ValueError:
         return False
     return same_position(b.fen(), post_fen)
+
+
+def cpu_reply_uci(pre_fen, post_fen, cpu_side):
+    """Bila WebView sudah tepat 1 langkah CPU legal di depan FEN jembatan,
+    kembalikan UCI-nya (bukan gagal sinkron). Berguna bila restoreLive /
+    onAppResume sempat menjadwalkan cpuMove sebelum verifikasi FEN selesai.
+    """
+    try:
+        b = chess.Board(pre_fen)
+    except ValueError:
+        return None
+    if ("w" if b.turn else "b") != cpu_side:
+        return None
+    cands = []
+    for m in b.legal_moves:
+        b.push(m)
+        ok = same_position(b.fen(), post_fen)
+        b.pop()
+        if ok:
+            cands.append(m.uci())
+    return cands[0] if len(cands) == 1 else None
 
 
 def get_state(base):
@@ -84,51 +111,121 @@ def resolve_activity(target, pkg):
     return None
 
 
-def ensure_foreground(target, pkg):
+TARGET_CACHE = "/root/opencode/chess-agent/.adb_target"
+
+
+def detect_target():
+    """Endpoint ADB yang sedang online (Tailscale/LAN/USB), bukan IP basi."""
+    def cached():
+        try:
+            return open(TARGET_CACHE).read().strip()
+        except Exception:
+            return ""
+    try:
+        out = subprocess.check_output(
+            [ADB_BIN, "devices", "-l"], timeout=15).decode("utf-8", "replace")
+    except Exception:
+        return cached() or "192.168.50.218:46397"
+    online = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device":
+            online.append(parts[0])
+    prev = cached()
+    # Port dinamis: bila cache masih online, pakai itu dulu (stabil antar ply).
+    if prev in online:
+        return prev
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" and "product:pudding" in line:
+            t = parts[0]
+            try:
+                open(TARGET_CACHE, "w").write(t + "\n")
+            except Exception:
+                pass
+            return t
+    if online:
+        return online[0]
+    return prev or "192.168.50.218:46397"
+
+
+def activity_count(target, pkg):
+    """Jumlah instance Activity unik (bukan jumlah baris di dumpsys)."""
+    try:
+        out = adb(target, "shell",
+                  "dumpsys activity activities | grep -o "
+                  "'ActivityRecord{[0-9]* u0 %s/' | sort -u | wc -l" % pkg)
+        return int(out.strip() or 0)
+    except Exception:
+        return 0
+
+
+def ensure_foreground(target, pkg, reset_cdp=None):
+    """Bawa com.fajar.catur ke foreground TANPA membuat Activity/WebView baru.
+
+    Akar hang/desync 2026-12-28 16:30–16:37: `am start -n pkg/.MainActivity`
+    (launchMode=standard) tiap kali app turun ke background → 17 Activity +
+    17 WebView + 17 Stockfish WASM berbagi localStorage 'caturLive' yang sama;
+    satu menimpa yang lain, CDP memilih page pertama (bisa zombie), sehingga
+    papan Mi17 membeku sementara bestmove tetap keluar.
+
+    FLAG_ACTIVITY_REORDER_TO_FRONT (0x00020000) memindahkan instance yang sudah
+    ada ke depan tanpa menginstansiasi ulang. Bila duplikat sudah terlanjur ada,
+    force-stop sekali → tepat satu Activity/WebView, lalu reconnect CDP.
+    """
+    n = activity_count(target, pkg)
+    if n > 1:
+        print("[engine-loop] Membersihkan %d instance %s → 1 instance"
+              % (n, pkg), flush=True)
+        adb(target, "shell", "am force-stop " + pkg)
+        time.sleep(0.6)
+        adb(target, "shell", "am start -n %s/.MainActivity" % pkg)
+        time.sleep(1.5)
+        if reset_cdp:
+            reset_cdp("instance duplikat dibersihkan")
+        return current_focus(target)
     if current_focus(target) == pkg:
         return None
     try:
-        adb(target, "shell", "am start -n " + pkg + "/.MainActivity")
+        if n > 0:
+            adb(target, "shell",
+                "am start -f 0x00020000 -n %s/.MainActivity" % pkg)
+        else:
+            adb(target, "shell", "am start -n %s/.MainActivity" % pkg)
         time.sleep(0.7)
     except Exception as e:
         print("[engine-loop] gagal bawa", pkg, "ke foreground:", e, flush=True)
+    after = activity_count(target, pkg)
+    if after > 1:
+        print("[engine-loop] PERINGATAN: %d Activity %s (harusnya 1)"
+              % (after, pkg), flush=True)
     return current_focus(target)
-
-
-def restore_foreground(target, prev):
-    if not prev or prev == PKG or current_focus(target) == prev:
-        return
-    act = resolve_activity(target, prev)
-    if act:
-        try:
-            adb(target, "shell", "am start -n " + act)
-        except Exception:
-            pass
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--adb", default="192.168.50.218:46397")
+    ap.add_argument("--adb", default=None)
     ap.add_argument("--cdp-port", type=int, default=9233)
     ap.add_argument("--bridge", default="http://127.0.0.1:8765")
     ap.add_argument("--launch", action="store_true")
     ap.add_argument("--timeout", type=int, default=90)
     args = ap.parse_args()
     base = args.bridge.rstrip("/")
-    target = args.adb
+    target = args.adb or detect_target()
 
     c = None
     last_opponent = None
     configured_side = None
-    print("[engine-loop] siap; menunggu opponent_move dari", base, flush=True)
+    print("[engine-loop] target=%s; siap; menunggu opponent_move dari %s"
+          % (target, base), flush=True)
 
     def cdp():
         nonlocal c
         if c is None:
-            c = Cdp(target, args.cdp_port, args.launch)
+            c = Cdp(target, args.cdp_port, True)
         return c
 
-    def drop_cdp(e):
+    def drop_cdp(e="reset"):
         nonlocal c, configured_side
         print("[engine-loop] CDP error, sambung ulang:", e, flush=True)
         if c is not None:
@@ -145,8 +242,12 @@ def main():
     pending_play = None
     paused_fen = None  # posisi yang gesturnya gagal 3x → berhenti, tak loop
     search_for = None  # posisi yang cpuMove() sudah dipanggil (jangan restart search)
+    sync_pause_until = 0.0  # backoff bila sinkron FEN benar-benar gagal
     try:
         while True:
+            if time.time() < sync_pause_until:
+                time.sleep(0.5)
+                continue
             try:
                 st = get_state(base)
             except Exception as e:
@@ -233,22 +334,54 @@ def main():
 
                 # Otoritas tunggal = FEN iQOO (bridge). WebView WAJIB identik
                 # sebelum Stockfish dijalankan; jangan pernah feed ke state WebView
-                # yang basi/berisi bidak hantu. Verifikasi ulang setelah cmd_set_fen.
+                # yang basi/berisi bidak hantu. Verifikasi ulang setelah cmd_set_fen
+                # (juga setelah jeda: menangkap penimpaan localStorage WebView lain).
                 new_opp = bool(opp and opp != last_opponent and fen)
                 cur = cmd_state(cl)
-                if fen and not same_position(cur["fen"], fen):
-                    for _ in range(2):
+                if fen and (not same_position(cur["fen"], fen)
+                            or activity_count(target, PKG) > 1):
+                    synced = False
+                    for attempt in range(3):
+                        # WebView bisa saja sudah MENYELESAIKAN bestmove CPU
+                        # (restoreLive/onAppResume yang menjadwalkan cpuMove).
+                        # Jangan di-reset/diulang: terima bestmove itu langsung,
+                        # kalau tidak Stockfish akan di-cancel terus-menerus.
+                        auto_uci = cpu_reply_uci(fen, cur["fen"], side)
+                        if auto_uci:
+                            now_st = get_state(base)
+                            if same_position(now_st.get("fen"), fen):
+                                post_play(base, auto_uci)
+                                pending_play = (placement, auto_uci, time.time(), 1)
+                                print("[engine-loop] WebView sudah memainkan CPU %s "
+                                      "sebelum sinkron -> play (FEN %s)"
+                                      % (auto_uci, cur["fen"]), flush=True)
+                            synced = True
+                            break
+                        if activity_count(target, PKG) > 1:
+                            ensure_foreground(target, PKG, drop_cdp)
+                            time.sleep(0.3)
+                            if c is None:
+                                cl = cdp()
+                            cur = cmd_state(cl)
+                            if same_position(cur["fen"], fen):
+                                synced = True
+                                break
                         out = cmd_set_fen(cl, fen, webview_side,
                                           view_side or webview_side)
-                        print("[engine-loop] sinkron FEN dari iQOO: %s -> %s"
-                              % (cur["fen"], out["fen"]), flush=True)
-                        cur = out
-                        if same_position(cur["fen"], fen):
+                        print("[engine-loop] sinkron FEN dari iQOO (percobaan %d): %s -> %s"
+                              % (attempt + 1, cur["fen"], out["fen"]), flush=True)
+                        time.sleep(0.35)  # pastikan tak ditimpa WebView/Stockfish lain
+                        cur = cmd_state(cl)
+                        if (same_position(cur["fen"], fen)
+                                and activity_count(target, PKG) <= 1):
+                            synced = True
                             break
-                    if not same_position(cur["fen"], fen):
-                        print("[engine-loop] GAGAL sinkron FEN WebView; tahan bestmove",
-                              flush=True)
-                        time.sleep(1)
+                    if not synced and not same_position(cur["fen"], fen):
+                        # Backoff terbatas: menghindari spin 3x/detik yang
+                        # mengulang cmd_set_fen + sfCancel tanpa henti.
+                        print("[engine-loop] GAGAL sinkron FEN WebView; "
+                              "tahan bestmove, jeda 10 dtk", flush=True)
+                        sync_pause_until = time.time() + 10
                         continue
                 if new_opp:
                     last_opponent = opp
@@ -256,46 +389,47 @@ def main():
                 if cur["turn"] == cur["cpuSide"]:
                     # Agen yang harus jalan: jalankan Stockfish SATU kali dari FEN
                     # terverifikasi, lalu teruskan bestmove ke iQOO.
-                    prev_fg = ensure_foreground(target, PKG)
+                    # Jangan kembalikan fokus ke app lain: onPause() di com.fajar.catur
+                    # mematikan Stockfish dan memicu delay/restart pencarian tiap ply.
+                    ensure_foreground(target, PKG, drop_cdp)
+                    if c is None:
+                        cl = cdp()
+                    start = (search_for != placement)
+                    search_for = placement
                     try:
-                        start = (search_for != placement)
-                        search_for = placement
+                        out = cmd_cpu_move(cl, args.timeout, start=start,
+                                           base_fen=fen)
+                    except TimeoutError as e:
+                        # Pencarian masih berjalan: JANGAN panggil cpuMove()
+                        # lagi (ia memanggil sfCancel() → loop tak berujung).
+                        print("[engine-loop] %s; lanjut tunggu tanpa restart"
+                              % e, flush=True)
+                        continue
+                    bm = out.get("bestmove")
+                    if bm:
+                        # cmd_cpu_move sudah MEMAINKAN bm di WebView, jadi
+                        # out["fen"] HARUS = FEN iQOO + bm (bukan FEN sebelum).
+                        exp = chess.Board(fen)
                         try:
-                            out = cmd_cpu_move(cl, args.timeout, start=start,
-                                               base_fen=fen)
-                        except TimeoutError as e:
-                            # Pencarian masih berjalan: JANGAN panggil cpuMove()
-                            # lagi (ia memanggil sfCancel() → loop tak berujung).
-                            print("[engine-loop] %s; lanjut tunggu tanpa restart"
-                                  % e, flush=True)
+                            exp.push(chess.Move.from_uci(bm))
+                        except ValueError:
+                            print("[engine-loop] bestmove ilegal:", bm, flush=True)
+                            time.sleep(1)
                             continue
-                        bm = out.get("bestmove")
-                        if bm:
-                            # cmd_cpu_move sudah MEMAINKAN bm di WebView, jadi
-                            # out["fen"] HARUS = FEN iQOO + bm (bukan FEN sebelum).
-                            exp = chess.Board(fen)
-                            try:
-                                exp.push(chess.Move.from_uci(bm))
-                            except ValueError:
-                                print("[engine-loop] bestmove ilegal:", bm, flush=True)
-                                time.sleep(1)
-                                continue
-                            now_st = get_state(base)
-                            if (same_position(now_st.get("fen"), fen)
-                                    and same_position(out.get("fen"), exp.fen())):
-                                post_play(base, bm)
-                                pending_play = (placement, bm, time.time(), 1)
-                                print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
-                                      % (bm, out.get("fen")), flush=True)
-                            else:
-                                print("[engine-loop] bestmove %s tak sah: WebView %s, "
-                                      "diharapkan %s, bridge %s"
-                                      % (bm, out.get("fen"), exp.fen(),
-                                         now_st.get("fen")), flush=True)
+                        now_st = get_state(base)
+                        if (same_position(now_st.get("fen"), fen)
+                                and same_position(out.get("fen"), exp.fen())):
+                            post_play(base, bm)
+                            pending_play = (placement, bm, time.time(), 1)
+                            print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
+                                  % (bm, out.get("fen")), flush=True)
                         else:
-                            print("[engine-loop] game over", flush=True)
-                    finally:
-                        restore_foreground(target, prev_fg)
+                            print("[engine-loop] bestmove %s tak sah: WebView %s, "
+                                  "diharapkan %s, bridge %s"
+                                  % (bm, out.get("fen"), exp.fen(),
+                                     now_st.get("fen")), flush=True)
+                    else:
+                        print("[engine-loop] game over", flush=True)
                     continue
                 time.sleep(0.35)
             except Exception as e:

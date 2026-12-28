@@ -45,12 +45,22 @@ def frame_report():
     else:
         return "frame iQOO belum bisa dibaca (tulisan bersamaan / belum ada snapshot)"
     obs = board_occ.occupancy(img)
-    fen = board_occ.reconstruct_fen(obs)
     lines = ["[STB] frame %dx%d, okupansi=%s" % (img.shape[1], img.shape[0], obs)]
-    if fen:
+    # Frame agen mengikuti orientasi iQOO: obs langsung (Hitam bawah) atau
+    # diputar 180° (Putih bawah). Uji keduanya, terima bukti unik saja.
+    found = []
+    start_exp = board_occ.expected(board_occ.START_FEN)
+    for vs, o in (("b", obs), ("w", obs[::-1])):
+        if o == start_exp:
+            found.append((vs, o, board_occ.START_FEN))
+            continue
+        f = board_occ.reconstruct_fen(o)
+        if f:
+            found.append((vs, o, f))
+    if len(found) == 1:
+        vs, obs, fen = found[0]
         lines.append("[STB] FEN otoritatif (bukti unik): %s" % fen)
-        lines.append("[STB] orientasi fisik: %s bawah" %
-                     ("Putih" if board_occ.orientation_from_obs(obs, fen) == "w" else "Hitam"))
+        lines.append("[STB] orientasi fisik: %s bawah" % ("Putih" if vs == "w" else "Hitam"))
     else:
         lines.append("[STB] FEN ambigu / tak ada bukti unik (minta FEN otoritatif)")
     state_fen = json.loads(

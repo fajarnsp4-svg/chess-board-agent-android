@@ -56,6 +56,12 @@ def adb(target, *args, timeout=15):
 
 
 def find_devtools_socket(target):
+    """Pilih socket DevTools milik proses com.fajar.catur yang sedang hidup.
+
+    Jangan pernah ambil names[0] secara buta: setelah `am start -n` berulang
+    (launchMode=standard) ada banyak WebView socket, dan socket pertama bisa
+    milik proses zombie yang localStorage-nya menimpa papan yang aktif.
+    """
     try:
         out = adb(target, "shell", "su -c 'cat /proc/net/unix'")
     except subprocess.CalledProcessError:
@@ -69,7 +75,21 @@ def find_devtools_socket(target):
             names.append(name)
     if not names:
         raise RuntimeError("WebView DevTools socket belum ada; buka/jalankan " + PKG + " dulu")
-    return names[0]
+    if len(names) == 1:
+        return names[0]
+    for name in names:
+        pid = name.rsplit("_", 1)[-1]
+        if not pid.isdigit():
+            continue
+        try:
+            cmdline = adb(target, "shell", "cat /proc/%s/cmdline" % pid)
+        except subprocess.CalledProcessError:
+            continue
+        if PKG in cmdline:
+            return name
+    print("[cdp] PERINGATAN: %d socket WebView, tak ada yang cocok PID %s; pakai %s"
+          % (len(names), PKG, names[-1]), file=sys.stderr, flush=True)
+    return names[-1]
 
 
 def foreground_ok(target):
@@ -88,7 +108,18 @@ class Cdp:
         self.target = target
         self.local_port = local_port
         if launch and foreground_ok(target) is False:
-            adb(target, "shell", "am", "start", "-n", PKG + "/.MainActivity")
+            # JANGAN `am start -n` (standard): tiap background→foreground
+            # membuat Activity + WebView + Stockfish WASM baru yang berbagi
+            # localStorage 'caturLive' dan saling menimpa → papan membeku.
+            try:
+                n = int(adb(target, "shell",
+                            "dumpsys activity activities | grep -o "
+                            "'ActivityRecord{[0-9]* u0 %s/' | sort -u | wc -l" % PKG
+                            ).strip() or 0)
+            except Exception:
+                n = 0
+            flag = "-f 0x00020000 " if n > 0 else ""
+            adb(target, "shell", "am start %s-n %s/.MainActivity" % (flag, PKG))
             time.sleep(1.5)
         fg = foreground_ok(target)
         if fg is False:
@@ -98,11 +129,21 @@ class Cdp:
         adb(target, "forward", "tcp:%d" % local_port, "localabstract:" + self.sock_name)
         pages = json.loads(urllib.request.urlopen(
             "http://127.0.0.1:%d/json" % local_port, timeout=5).read().decode())
-        page = None
-        for p in pages:
-            if "appassets.androidplatform.net" in p.get("url", "") or p.get("type") == "page":
-                page = p
-                break
+        app_pages = [p for p in pages
+                     if "appassets.androidplatform.net" in p.get("url", "")]
+        if len(app_pages) > 1:
+            print("[cdp] PERINGATAN: %d halaman %s pada satu WebView; pilih yang visible"
+                  % (len(app_pages), PKG), file=sys.stderr, flush=True)
+        def is_visible(p):
+            try:
+                return bool(json.loads(p.get("description") or "{}").get("visible"))
+            except Exception:
+                return False
+        page = next((p for p in app_pages if is_visible(p)), None)
+        if page is None:
+            page = next((p for p in app_pages if p.get("type") == "page"), None)
+        if page is None:
+            page = next((p for p in pages if p.get("type") == "page"), None)
         if not page:
             raise RuntimeError("Halaman WebView tak ditemukan di /json")
         url = page["webSocketDebuggerUrl"]
@@ -230,14 +271,32 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
         "viewSide": vs,
         "sideSel": player_side,
     }
-    c.eval("""(()=>{
+    out = json.loads(c.eval("""(()=>{
+      // Batalkan pencarian Stockfish yang masih berjalan pada posisi lama.
+      // Tanpa gameToken++ bestmove basi bisa menimpa FEN baru beberapa detik
+      // kemudian (papan Mi17 tampak 'mundur'/beku).
+      gameToken++;
+      if(typeof sfCancel==='function') sfCancel();
+      if(typeof stopPonderTicker==='function') stopPonderTicker();
       // Hapus riwayat partai lama agar lastRecordedUci/moveCount tidak
       // memicu bestmove basi setelah sinkronisasi FEN dari iQOO.
       localStorage.removeItem('caturGames');
       localStorage.setItem('caturLive', %s);
       const ok = restoreLive();
-      return JSON.stringify({ok});
-    })()""" % json.dumps(json.dumps(st)))
+      // restoreLive() menjadwalkan setTimeout(()=>cpuMove(tok), 300) bila
+      // turn===cpuSide (mode agen Putih). Batalkan token itu SEGERA setelah
+      // restoreLive(): Stockfish hanya boleh jalan lewat cmd_cpu_move()
+      // SETELAH engine-loop memverifikasi FEN sinkron. Tanpa ini WebView
+      // melangkah 1 ply lebih dulu, engine-loop mengira sinkron gagal lalu
+      // mengulang cmd_set_fen terus-menerus → Stockfish tak pernah selesai
+      // → kalah timeout.
+      gameToken++;
+      if(typeof sfCancel==='function') sfCancel();
+      if(typeof stopPonderTicker==='function') stopPonderTicker();
+      return JSON.stringify({ok, fen: boardToFen(), playerSide, cpuSide, viewSide});
+    })()""" % json.dumps(json.dumps(st))))
+    if not out.get("ok") or out.get("fen") != fen:
+        raise RuntimeError("restoreLive gagal/salah FEN: %s (target %s)" % (out, fen))
     return cmd_state(c)
 
 

@@ -33,19 +33,35 @@ import threading
 import time
 
 import board_geom
+import chess
+
+# Timestamp dtk di semua log agar latency deteksi/eksekusi terukur langsung.
+_orig_print = print
+def print(*args, **kwargs):
+    _orig_print("[%s]" % time.strftime("%H:%M:%S"), *args, **kwargs)
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
+# mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
+# basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
+STATE_PATH = "/root/opencode/chess-agent/bridge_state.json"
+HISTORY_MAX = 60
 # Quad otoritatif ter-normalisasi (0..1) — satu-satunya sumber kebenaran geometri
 # papan iQOO, dipakai baik oleh gerbang FEN STB maupun kalibrasi di APK agen.
 QUAD_N_STR = ",".join("%.6f" % v for v in board_geom.QUAD_N)
 
 
-def calibrate_msg(fen, side):
+def calibrate_msg(fen, side, view_side=None):
     msg = {"type": "calibrate", "quad": QUAD_N_STR}
     if fen:
         msg["fen"] = fen
     if side in ("w", "b"):
         msg["side"] = side
+    # Orientasi otoritatif dari bukti fisik 64/64 di STB: agen WAJIB memakai ini
+    # untuk whiteBottom (bukan auto-kalibrasi 64/64 lokal yang rapuh pada 1 petak
+    # borderline, mis. f8 delta=-41 vs ambang -45 saat Putih bawah).
+    if view_side in ("w", "b"):
+        msg["viewSide"] = view_side
     return msg
 
 
@@ -91,6 +107,9 @@ def recv_frame(sock):
     return opcode, payload
 
 
+SEND_LOCK = threading.Lock()
+
+
 def send_frame(sock, opcode, data=b""):
     header = bytes([0x80 | opcode])
     n = len(data)
@@ -100,7 +119,11 @@ def send_frame(sock, opcode, data=b""):
         header += bytes([126]) + struct.pack("!H", n)
     else:
         header += bytes([127]) + struct.pack("!Q", n)
-    sock.sendall(header + data)
+    # WS handler, self-heal dan endpoint /play mengirim ke socket yang sama dari
+    # thread berbeda: tanpa kunci, header+payload bisa seling-seling → stream WS
+    # korup → OkHttp putus & reconnect tiap ~25 dtk.
+    with SEND_LOCK:
+        sock.sendall(header + data)
 
 
 def send_text(sock, obj):
@@ -119,8 +142,17 @@ except Exception as _e:
     print("[bridge] board_occ tak dimuat:", _e, flush=True)
 
 
-def fresh_occupancy(b, timeout=3.0):
-    """Minta frame baru dari agen lalu baca okupansi 64 petak deterministik."""
+def fresh_occupancy(b, timeout=0.45):
+    """Minta frame baru dari agen lalu baca okupansi 64 petak deterministik.
+
+    Cache per mtime: satu rantai WS (played/status → authoritative_fen →
+    self_heal_calibration → mismatch_persists) memanggil fungsi ini 3–4 kali
+    berturut-turut. Tanpa cache, tiap panggilan mengirim `snapshot` + menunggu
+    frame baru ~0,8 dtk dan mem-block reader WS tunggal → status/opponent_move
+    telat 2–4 dtk (sumber delay ~6 dtk yang dirasakan user). Dengan cache,
+    panggilan pada frame yang sama instan; bukti tetap okupansi 64/64 dari
+    frame fisik yang sama, bukan tebakan.
+    """
     if board_occ is None:
         return None
     with b.lock:
@@ -131,32 +163,45 @@ def fresh_occupancy(b, timeout=3.0):
         mtime0 = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
     except OSError:
         mtime0 = 0
-    # JANGAN menolak karena frame lama basi: justru itulah alasan kita perlu
-    # meminta frame baru. Penolakan pre-snapshot dulu menciptakan deadlock saat
-    # bridge restart (bridge tak kirim snapshot → agen tak upload → tetap basi).
-    try:
-        send_text(arena, {"type": "snapshot"})
-    except Exception as e:
-        print("[bridge] snapshot gagal dikirim:", e, flush=True)
-        return None
-    deadline = time.time() + timeout
-    fresh = False
-    while time.time() < deadline:
+    cache = getattr(b, "_occ_cache", None)
+    age = time.time() - mtime0 if mtime0 else 999
+    # Frame segar (<0,75 dtk) atau sudah di-decode pada mtime ini → pakai cache
+    # instan. Frame basi (>=0,75 dtk) WAJIB meminta snapshot baru: cache tidak
+    # boleh mengabaikan snapshot (kalau tidak, status C2C4 memakai frame d2d4).
+    if age < 0.75 and cache and cache[0] == mtime0 and mtime0 > 0:
+        return cache[1]
+    if age >= 0.75:
         try:
-            if os.path.exists(FRAME_PATH) and os.path.getmtime(FRAME_PATH) > mtime0:
-                fresh = True
-                break
-        except OSError:
-            pass
-        time.sleep(0.05)
-    if not fresh:
-        print("[bridge] frame baru tak tiba dalam %.1f dtk" % timeout, flush=True)
-        return None
+            send_text(arena, {"type": "snapshot"})
+        except Exception as e:
+            print("[bridge] snapshot gagal dikirim:", e, flush=True)
+            return None
+        deadline = time.time() + timeout
+        fresh = False
+        while time.time() < deadline:
+            try:
+                if os.path.exists(FRAME_PATH) and os.path.getmtime(FRAME_PATH) > mtime0:
+                    fresh = True
+                    break
+            except OSError:
+                pass
+            time.sleep(0.03)
+        if not fresh:
+            print("[bridge] frame baru tak tiba dalam %.2f dtk; pakai frame terakhir "
+                  "(tetap wajib bukti 64/64)" % timeout, flush=True)
+    try:
+        mtime1 = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
+    except OSError:
+        mtime1 = 0
+    if cache and cache[0] == mtime1 and mtime1 > 0:
+        return cache[1]
     # cv2 diakses lewat board_occ agar modul ini tetap stdlib-only saat startup.
     img = board_occ.cv2.imread(FRAME_PATH)
     if img is None:
         return None
-    return board_occ.occupancy(img)
+    obs = board_occ.occupancy(img)
+    b._occ_cache = (mtime1, obs)
+    return obs
 
 
 def fen_matches(fen, obs):
@@ -251,6 +296,23 @@ class Bridge:
             "clients": 0,
             "engine": args.sf or (args.sf_remote if args.adb else None) or "external"
         }
+        self.fen_history = []
+        self._load_state()
+        # Gerbang transien: frame saat animasi bidak berjalan cuma 62/64 dan
+        # berubah tiap frame. Resync/calibrate hanya boleh dipicu bila mismatch
+        # yang SAMA bertahan minimal 2 frame berturut-turut (~2,2 dtk a11y).
+        self.last_mismatch_obs = None
+        self.last_mismatch_ts = 0
+        self.mismatch_streak = 0
+        # Replay bestmove saat hello HANYA sekali per posisi (agent sering
+        # mengirim beberapa hello dalam satu reconnect; replay berulang
+        # mengirim 2 gestur drag berdekatan yang saling membatalkan).
+        self.last_play_placement = None
+        self.replay_sent = False
+        # Kirim calibrate sekali per koneksi WebSocket arena baru: instance agen
+        # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
+        # SharedPreferences-nya sudah menyimpan kalibrasi yang valid.
+        self.calibrate_sent_socket = None
         self.uci = None
         if args.sf or (args.adb and args.sf_remote):
             if args.adb:
@@ -259,6 +321,45 @@ class Bridge:
                 cmd = [args.sf]
             print("[bridge] starting UCI:", " ".join(cmd), flush=True)
             self.uci = UciEngine(cmd)
+
+    def _load_state(self):
+        try:
+            with open(STATE_PATH) as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                for k in ("fen", "side", "viewSide"):
+                    if d.get(k):
+                        self.state[k] = d[k]
+                if isinstance(d.get("history"), list):
+                    self.fen_history = [x for x in d["history"][-HISTORY_MAX:]
+                                        if isinstance(x, str) and x]
+            if self.state.get("fen"):
+                print("[bridge] state dipulihkan dari disk:", self.state["fen"],
+                      "(%d riwayat FEN)" % len(self.fen_history), flush=True)
+        except Exception as e:
+            print("[bridge] state disk tak dibaca:", e, flush=True)
+
+    def _save_state(self):
+        try:
+            d = {"fen": self.state.get("fen"), "side": self.state.get("side"),
+                 "viewSide": self.state.get("viewSide"),
+                 "history": self.fen_history[-HISTORY_MAX:]}
+            tmp = STATE_PATH + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(d, f)
+            os.replace(tmp, STATE_PATH)
+        except Exception as e:
+            print("[bridge] gagal simpan state:", e, flush=True)
+
+    def _remember_fen(self, fen):
+        """Catat FEN otoritatif (bukti fisik 64/64) sebagai basis recovery."""
+        if not fen:
+            return
+        if not self.fen_history or self.fen_history[-1] != fen:
+            self.fen_history.append(fen)
+            if len(self.fen_history) > HISTORY_MAX:
+                del self.fen_history[:-HISTORY_MAX]
+        self._save_state()
 
     def play_for(self, fen, source="opponent"):
         uci = None
@@ -284,6 +385,9 @@ class Bridge:
         # dibuktikan okupansi fisik 64/64 — bukan oleh balasan engine/HTTP.
         with self.lock:
             self.state["last_play"] = uci
+            f = self.state.get("fen") or ""
+            self.last_play_placement = f.split()[0] if f else None
+            self.replay_sent = False
             target = self.arena
         if target is None:
             print("[bridge] belum ada agen arena terhubung; play", uci, "disimpan", flush=True)
@@ -304,13 +408,44 @@ class Bridge:
             target = sock or self.arena
         if target is None:
             return
+        if not fen:
+            print("[bridge] resync ditahan: belum ada FEN otoritatif (bukti 64/64)",
+                  flush=True)
+            return
+        # Jangan pernah memaksa agent kembali ke FEN yang tidak dibuktikan 64/64
+        # oleh frame fisik: itu mengunci kedua sisi dalam mismatch yang sama
+        # (terbukti 03:43–03:52: FEN basi move-20 di-resync tiap ~3 dtk sementara
+        # papan fisik sudah h8d8,h5f6 → agent reconnect & tak pernah mendeteksi).
+        obs = fresh_occupancy(self)
+        if fen and obs is not None:
+            n, _ = fen_matches(fen, obs)
+            if n != 64:
+                print("[bridge] resync ditahan: FEN state %d/64 (bukan bukti fisik)" % n,
+                      flush=True)
+                return
         msg = {"type": "resync", "fen": fen}
         if side in ("w", "b"):
             msg["side"] = side
         send_text(target, msg)
         print("[bridge] -> resync:", fen, flush=True)
 
-    def authoritative_fen(self, claimed, source):
+    def mismatch_persists(self, obs):
+        """True bila okupansi tak cocok yang sama muncul pada >=2 frame berurutan."""
+        if obs is None:
+            return False
+        now = time.time()
+        # Status "FEN tidak cocok" dari agen datang tiap ~4,5 dtk; jendela 3 dtk
+        # membuat streak selalu reset → "mismatch transien" selamanya walaupun
+        # okupansi 61/64 yang SAMA menetap berbulan-bulan (tidak pernah resync).
+        if obs == self.last_mismatch_obs and now - self.last_mismatch_ts < 12.0:
+            self.mismatch_streak += 1
+        else:
+            self.last_mismatch_obs = obs
+            self.last_mismatch_ts = now
+            self.mismatch_streak = 1
+        return self.mismatch_streak >= 2
+
+    def authoritative_fen(self, claimed, source, obs=None):
         """FEN otoritatif = SATU bukti unik dari frame fisik iQOO 64/64 + legalitas catur.
 
         Kumpulkan SEMUA kandidat yang dibuktikan oleh frame baru (claimed/state
@@ -320,39 +455,97 @@ class Bridge:
         """
         if board_occ is None:
             return claimed
-        obs = fresh_occupancy(self)
+        obs = obs if obs is not None else fresh_occupancy(self)
         if obs is None:
             print("[bridge] %s: frame baru tak tersedia, FEN ditahan" % source, flush=True)
             return None
         with self.lock:
             prev = self.state.get("fen")
-        cands = {}
-        for tag, base in (("state", prev), ("claimed", claimed),
-                          ("posisi awal", board_occ.START_FEN)):
-            if not base:
-                continue
-            n, bad = fen_matches(base, obs)
-            if n == 64:
-                cands[base] = tag + " (64/64)"
-                continue
-            tr = board_occ.unique_transition(base, obs, max_ply=2)
-            if tr:
-                ucis, derived = tr
-                cands[derived] = "%s + %s" % (tag, ",".join(ucis))
-        if len(cands) == 1:
-            fen, proof = next(iter(cands.items()))
-            vs = board_occ.orientation_from_obs(obs, fen)
-            if vs:
-                with self.lock:
-                    self.state["viewSide"] = vs
+        # Frame mentah dari agen mengikuti orientasi papan iQOO (whiteBottom):
+        # Hitam bawah → obs langsung; Putih bawah → obs diputar 180°.
+        # Kumpulkan bukti untuk KEDUA orientasi; terima hanya bila tepat satu
+        # yang membuktikan satu FEN unik dalam konvensi FEN standar.
+        def collect(obs_eff, bases):
+            cands = {}
+            for tag, base in bases:
+                if not base:
+                    continue
+                n, bad = fen_matches(base, obs_eff)
+                if n == 64:
+                    derived, proof = base, tag + " (64/64)"
+                else:
+                    tr = board_occ.unique_transition(base, obs_eff, max_ply=2)
+                    if not tr:
+                        continue
+                    ucis, derived = tr
+                    proof = "%s + %s" % (tag, ",".join(ucis))
+                # Deduplikasi posisi: state & claimed bisa identik occupansi tapi
+                # beda ep/counter (mis. g2g4: '-' vs 'g3'). Itu SATU posisi,
+                # bukan ambiguitas; pilih FEN dengan ep paling informatif.
+                f = derived.split()
+                key = (f[0], f[1], f[2]) if len(f) >= 3 else derived
+                old = cands.get(key)
+                of = old[0].split() if old else []
+                if old is None or (len(f) > 3 and f[3] != '-'
+                                   and (len(of) <= 3 or of[3] == '-')):
+                    cands[key] = (derived, proof)
+            return cands
+
+        primary = [("state", prev), ("claimed", claimed),
+                   ("posisi awal", board_occ.START_FEN)]
+        # Basis utama dulu (murah); bila gagal (mis. bridge restart saat agen
+        # sudah 1–2 ply maju), cari dari riwayat FEN otoritatif yang dipersistenkan.
+        # Tanpa riwayat, posisi fisik tak bisa dibuktikan → deadlock resync kosong.
+        with self.lock:
+            history = list(self.fen_history)
+        extra = [("riwayat#%d" % i, h) for i, h in enumerate(history[-HISTORY_MAX:])
+                 if h not in (prev, claimed, board_occ.START_FEN)]
+        variants = []
+        for bases in (primary, primary + extra):
+            variants = []
+            for vs, obs_eff in (("b", obs), ("w", obs[::-1])):
+                cands = collect(obs_eff, bases)
+                if len(cands) == 1:
+                    variants.append((vs, obs_eff, next(iter(cands.values()))))
+            if len(variants) == 1:
+                break
+        cands = cands if variants else {}
+        if len(variants) == 1:
+            vs, obs_eff, (fen, proof) = variants[0]
+            self.mismatch_streak = 0
+            with self.lock:
+                old_side = self.state.get("side")
+                self.state["viewSide"] = vs
+                # Sisi agen/Stockfish = sisi pemain (warna di baris bawah iQOO).
+                self.state["side"] = vs
+                arena = self.arena
+            if old_side != vs and arena is not None:
+                try:
+                    # Kirim calibrate (bukan sekadar side): whiteBottom di agen
+                    # hanya berubah lewat orientasi otoritatif STB, sehingga
+                    # gestur tidak pernah memakai koordinat orientasi lama.
+                    send_text(arena, calibrate_msg(fen, vs, vs))
+                    print("[bridge] -> calibrate orientasi (%s bawah): %s"
+                          % ("Putih" if vs == 'w' else "Hitam", fen), flush=True)
+                except Exception:
+                    pass
+            if self.last_play_placement and fen.split()[0] != self.last_play_placement:
+                # Langkah agen sudah mendarat (atau posisi berubah): bestmove
+                # lama tak perlu di-replay lagi pada hello berikutnya.
+                self.last_play_placement = None
+            self._remember_fen(fen)
+            if old_side != vs and arena is not None:
+                self._save_state()
             print("[bridge] %s: FEN otoritatif [%s, %s bawah] -> %s"
                   % (source, proof, "Putih" if vs == 'w' else "Hitam", fen), flush=True)
             return fen
         for tag, f in (("state", prev), ("claimed", claimed)):
             if f:
                 n, bad = fen_matches(f, obs)
-                print("[bridge] %s: %s tak cocok (%d/64, %s): %s"
-                      % (source, tag, n, ", ".join(bad[:6]), f), flush=True)
+                print("[bridge] %s: %s %d/64%s: %s"
+                      % (source, tag, n,
+                         (" beda " + ", ".join(bad[:6])) if bad else "", f),
+                      flush=True)
         print("[bridge] %s: %d kandidat FEN (ambigu/tak ada bukti unik); "
               "minta FEN otoritatif" % (source, len(cands)), flush=True)
         return None
@@ -363,23 +556,37 @@ class Bridge:
             arena = self.arena
         if arena is None:
             return
-        derived = self.authoritative_fen(None, "self-heal:" + reason)
+        obs = fresh_occupancy(self)
+        derived = self.authoritative_fen(None, "self-heal:" + reason, obs=obs)
         if not derived:
+            # Frame animasi (mis. bidak meluncur → 62/64) bukan desync: jangan
+            # kirim resync/calibrate yang memicu loop & memperlambat giliran.
+            if not self.mismatch_persists(obs):
+                print("[bridge] self-heal: mismatch transien (animasi), tunggu frame berikutnya",
+                      flush=True)
+                return
+            print("[bridge] self-heal: mismatch menetap, minta resync", flush=True)
+            self.request_resync()
             return
         with self.lock:
             changed = derived != self.state.get("fen")
             self.state["fen"] = derived
             side = self.state.get("side")
             now = time.time()
-            due = changed or (now - getattr(self, "last_self_heal_ts", 0) >= 5)
+            due = changed or (now - getattr(self, "last_self_heal_ts", 0) >= 1.5)
             if due:
                 self.last_self_heal_ts = now
-        if changed:
-            print("[bridge] self-heal: FEN state basi diganti ->", derived, flush=True)
+        # Frame sudah 64/64 cocok dengan state: status "FEN tidak cocok" itu
+        # basi/transien (animasi rokade/kalibrasi). Jangan kirim resync apalagi
+        # calibrate — calibrate memicu auto-kalibrasi ulang ~14 dtk di agen.
+        if not changed:
+            return
+        print("[bridge] self-heal: FEN state basi diganti ->", derived, flush=True)
+        # FEN baru sudah terbukti 64/64 → kalibrasi quad VALID. Kirim resync
+        # murah saja; calibrate di sini memicu auto-kalibrasi ~14 dtk di agen
+        # pada SETIAP langkah normal (sumber reconnect & play retry 18–20 dtk).
         if due:
             self.request_resync()
-            send_text(arena, calibrate_msg(derived, side))
-            print("[bridge] -> calibrate (self-heal, quad otoritatif)", flush=True)
 
     def handle_json(self, sock, role, obj):
         typ = obj.get("type", "")
@@ -424,18 +631,51 @@ class Bridge:
                     msg["side"] = self.state["side"]
                 send_text(sock, msg)
                 print("[bridge] -> resync saat hello:", resync_fen, flush=True)
-            if r != "engine" and self.state.get("side") in ("w", "b") \
+            # Jangan paksakan sisi lama bila hello gagal membuktikan FEN baru
+            # (mis. pengguna baru membalik orientasi ke Putih bawah): nanti
+            # authoritative_fen / auto-kalibrasi yang menetapkan sisi dari
+            # bukti okupansi 64/64.
+            if resync_fen and r != "engine" and self.state.get("side") in ("w", "b") \
                     and self.state["side"] != obj.get("side"):
                 send_text(sock, {"type": "side", "side": self.state["side"]})
                 print("[bridge] -> side saat hello:", self.state["side"], flush=True)
-            # Agen belum terkalibrasi ATAU menyimpan quad lama/meleset dari versi
-            # sebelumnya → kirim quad + FEN otoritatif (satu sumber kebenaran).
+            # Agen belum terkalibrasi, menyimpan quad lama/meleset, ATAU
+            # whiteBottom-nya berbeda dari orientasi otoritatif STB → kirim
+            # quad + FEN + viewSide satu sumber kebenaran (tanpa gate 64/64 lokal).
             uncalibrated = not is_cal
             stale_quad = not quad_is_authoritative(obj.get("quad", ""))
-            if r != "engine" and (uncalibrated or stale_quad) and self.state.get("fen"):
-                send_text(sock, calibrate_msg(self.state["fen"], self.state.get("side")))
-                print("[bridge] -> calibrate (quad otoritatif) saat hello: %s"
-                      % ("belum kalibrasi" if uncalibrated else "quad lama diganti"), flush=True)
+            auth_view = self.state.get("viewSide")
+            stale_orient = (r != "engine" and auth_view in ("w", "b")
+                            and obj.get("viewSide") in ("w", "b")
+                            and obj.get("viewSide") != auth_view)
+            first_for_sock = (r != "engine" and sock is not self.calibrate_sent_socket)
+            if r != "engine" and (first_for_sock or uncalibrated or stale_quad or stale_orient) \
+                    and self.state.get("fen"):
+                send_text(sock, calibrate_msg(
+                    self.state["fen"], self.state.get("side"), auth_view))
+                self.calibrate_sent_socket = sock
+                reason = ("koneksi baru" if first_for_sock else
+                          ("orientasi agen basi" if stale_orient else
+                           ("belum kalibrasi" if uncalibrated else "quad lama diganti")))
+                print("[bridge] -> calibrate (%s) saat hello: %s"
+                      % (reason, self.state["fen"]), flush=True)
+            # Agen baru saja (re)connect setelah close: bila bestmove terakhir
+            # belum mendarat di iQOO (FEN 64/64 masih posisi sebelum play),
+            # kirim ulang sekali saat hello. Tanpa ini last_play tersimpan di
+            # bridge sementara engine loop sudah STOP → deadlock tak ada aksi.
+            if (r != "engine" and resync_fen and not self.replay_sent
+                    and self.last_play_placement
+                    and resync_fen.split()[0] == self.last_play_placement):
+                uci = self.state.get("last_play")
+                if uci:
+                    try:
+                        if chess.Move.from_uci(uci) in chess.Board(resync_fen).legal_moves:
+                            self.replay_sent = True
+                            send_text(sock, {"type": "play", "uci": uci})
+                            print("[bridge] -> replay play", uci,
+                                  "(bestmove sebelum agen close)", flush=True)
+                    except ValueError:
+                        pass
             side = self.state.get("side")
             if obj.get("fen") and side in ("w", "b"):
                 print("[bridge] agen sebagai", "putih" if side == "w" else "hitam",
@@ -445,8 +685,12 @@ class Bridge:
             uci = obj.get("uci")
             fen = self.authoritative_fen(obj.get("fen"), "opponent_move")
             if not fen:
-                print("[bridge] lawan", uci, "DITOLAK (tak ada bukti 64/64); minta resync", flush=True)
-                self.request_resync(sock)
+                if self.mismatch_persists(fresh_occupancy(self)):
+                    print("[bridge] lawan", uci, "DITOLAK (mismatch menetap); minta resync", flush=True)
+                    self.request_resync(sock)
+                else:
+                    print("[bridge] lawan", uci, "DITOLAK (frame transien), tunggu frame berikutnya",
+                          flush=True)
                 return
             with self.lock:
                 self.state["last_opponent"] = uci
@@ -457,31 +701,47 @@ class Bridge:
             now = time.time()
             with self.lock:
                 fen = self.state["fen"] or ""
-                if now - getattr(self, "last_resync_ts", 0) < 8 and fen == getattr(self, "last_resync_fen", None):
+                if now - getattr(self, "last_resync_ts", 0) < 2 and fen == getattr(self, "last_resync_fen", None):
                     return
                 self.last_resync_ts = now
                 self.last_resync_fen = fen
             print("[bridge] DESYNC dari agen: observed=", obj.get("observed"), flush=True)
-            msg = {"type": "resync", "fen": fen}
-            if self.state.get("side") in ("w", "b"):
-                msg["side"] = self.state["side"]
-            send_text(sock, msg)
+            if fen:
+                msg = {"type": "resync", "fen": fen}
+                if self.state.get("side") in ("w", "b"):
+                    msg["side"] = self.state["side"]
+                send_text(sock, msg)
+            else:
+                print("[bridge] DESYNC ditahan: belum ada FEN otoritatif", flush=True)
         elif typ == "bestmove" and sock is self.engine_peer:
             uci = obj.get("uci")
             if uci:
                 self.send_play(uci, obj.get("fen"), "engine_peer")
         elif typ == "get_fen":
-            send_text(sock, {"type": "fen", "fen": self.state["fen"] or ""})
+            fen = self.state["fen"] or ""
+            claimed = obj.get("fen")
+            if claimed and claimed == fen:
+                pass  # sudah sinkron; balasan "fen" hanya menambah race
+            elif fen:
+                # Kirim resync (bukan fen pasif) agar agen v1.0.45 menerima
+                # FEN otoritatif, sementara agen lama tetap memprosesnya.
+                send_text(sock, {"type": "resync", "fen": fen})
+                if self.state.get("side") in ("w", "b"):
+                    send_text(sock, {"type": "side", "side": self.state["side"]})
+            else:
+                send_text(sock, {"type": "fen", "fen": ""})
         elif typ in ("played", "status", "error"):
             if typ == "played":
                 fen = self.authoritative_fen(obj.get("fen"), "played")
                 if fen:
                     with self.lock:
                         self.state["fen"] = fen
-                else:
+                elif self.mismatch_persists(fresh_occupancy(self)):
                     self.request_resync(sock)
             msg = obj.get("message") or ""
-            print("[bridge]", typ, obj.get("uci") or msg, flush=True)
+            phone_t = obj.get("t")
+            stamp = (" phone_t=%s" % phone_t) if phone_t else ""
+            print("[bridge]", typ, obj.get("uci") or msg, stamp, flush=True)
             if typ == "status" and ("FEN tidak cocok" in msg
                                     or "Okupansi papan tak cocok" in msg
                                     or "Verifikasi tak cocok" in msg):
@@ -568,8 +828,13 @@ class Handler(socketserver.BaseRequestHandler):
                         b.state["side"] = side
                 if ok and arena is not None:
                     try:
-                        send_text(arena, {"type": "side", "side": side})
-                        print("[bridge] -> side", side, flush=True)
+                        # viewSide = orientasi otoritatif terakhir (bukti fisik
+                        # 64/64); bila belum ada, samakan dengan sisi baru.
+                        msg = {"type": "side", "side": side,
+                               "viewSide": b.state.get("viewSide") or side}
+                        send_text(arena, msg)
+                        print("[bridge] -> side", side,
+                              "viewSide", msg["viewSide"], flush=True)
                     except Exception:
                         pass
                 resp = json.dumps({"ok": ok}).encode()
@@ -595,7 +860,7 @@ class Handler(socketserver.BaseRequestHandler):
                     fen_req = b.authoritative_fen(fen_req, "POST /calibrate")
                 fen = fen_req or b.state.get("fen")
                 if arena is not None and fen:
-                    msg = calibrate_msg(fen, side)
+                    msg = calibrate_msg(fen, side, b.state.get("viewSide"))
                     try:
                         send_text(arena, msg)
                         sent = True
@@ -668,6 +933,7 @@ class Handler(socketserver.BaseRequestHandler):
                     vs = board_occ.orientation_from_obs(obs, fen) if obs else None
                     if vs:
                         b.state["viewSide"] = vs
+                        b.state["side"] = vs
                 if occ_match is not None:
                     print("[bridge] FEN diterima (okupansi 64/64):", fen, flush=True)
                 if obj.get("force"):
@@ -682,7 +948,11 @@ class Handler(socketserver.BaseRequestHandler):
             if "upgrade" not in headers or headers.get("upgrade", "").lower() != "websocket":
                 sock.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
                 return
-            sock.settimeout(5)
+            # Keepalive WS: timeout 5 dtk tanpa trafik memutus koneksi saat papan
+            # diam → agen reconnect → hello → resync/auto-kalibrasi. OkHttp agen
+            # sudah mengirim ping tiap 10 dtk; bridge membalas dengan pong, jadi
+            # tak perlu mengirim ping sendiri (menghindari race/frame tak terduga).
+            sock.settimeout(2)
             key = headers.get("sec-websocket-key", "")
             accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
             sock.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
@@ -691,9 +961,16 @@ class Handler(socketserver.BaseRequestHandler):
             role = "engine" if "role=engine" in req else "arena"
             with self.server.bridge.lock:
                 self.server.bridge.state["clients"] += 1
+            last_rx = time.time()
             try:
                 while True:
-                    opcode, payload = recv_frame(sock)
+                    try:
+                        opcode, payload = recv_frame(sock)
+                    except socket.timeout:
+                        if time.time() - last_rx > 90:
+                            break
+                        continue
+                    last_rx = time.time()
                     if opcode == 0x8:  # close
                         send_frame(sock, 0x8, payload[:2])
                         break

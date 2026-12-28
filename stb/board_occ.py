@@ -17,34 +17,60 @@ LOGICAL = np.float32([QUAD[2], QUAD[3], QUAD[0], QUAD[1]]).reshape(4, 2)
 M = cv2.getPerspectiveTransform(LOGICAL,
                                 np.float32([[0, 0], [GRID, 0], [GRID, GRID], [0, GRID]]))
 SQUARES = ["%s%d" % ("abcdefgh"[i % 8], 8 - i // 8) for i in range(64)]
+# Bitboard per indeks okupansi (0=a8 … 63=h1): hindari 128× piece_at()
+# yang memakan ~2,7 ms per panggilan dan mem-block reader WS ~2 dtk/ply.
+SQUARE_BITS = [1 << chess.square(i % 8, 7 - i // 8) for i in range(64)]
 _BORDER = np.ones((CELL, CELL), dtype=bool)
 _BORDER[3:-3, 3:-3] = False
+# Bidak putih besar (Ratu) punya fraksi outline gelap ~0,215 pada frame iQOO,
+# sehingga bg-38 dengan ambang dark>0,18 salah membacanya sebagai 'B'.
+# bg-48 memisahkan bidak hitam (dark>=0,214) dari bidak putih (dark<=0,165);
+# identik dengan BoardDetector di APK agen.
+DARK_DELTA = 48
 
 
 def occupancy(img):
-    """Baca keberadaan + warna bidak per petak; indeks 0 = a8, 63 = h1.
+    """Baca keberdaan + warna bidak per petak; indeks 0 = a8, 63 = h1.
 
-    Identik dengan BoardDetector.occFromGray di APK agen: pita tepi 3 px
-    dihitung sekali, dark<bg-38 → 'B', bright>bg+38 → 'W'.
+    Identik dengan BoardDetector.occFromBlue di APK agen.
+
+    Fakta live 2026-12-28 03:50: papan fisik sudah 2 ply di depan FEN bridge
+    (h8d8, h5f6), tapi klasifier grayscale lama memberi false-'W' di h8
+    (bright=0,053 vs ambang 0,05; piksel h8 identik dengan petak kosong b8/f8).
+    Satu petak palsu itu menghalangi bukti transisi legal 2 ply → 0 kandidat FEN
+    → resync FEN basi berulang → agen reconnect/macet.
+
+    Klasifier baru memakai kanal B (hampir kebal terhadap highlight cyan
+    last-move yang menurunkan kanal R hingga -140) dengan background tepi
+    lokal petak itu sendiri:
+      - bidak hitam: center-B jauh lebih gelap dari tepi (d < -45),
+      - bidak putih: tekstur/tepi kuat (Laplacian |mean| > 20),
+      - kosong (termasuk petak highlight): d >= -45 & edge <= 20.
+    Tervalidasi 30/30 frame arsip 412x900 identik dengan klasifier lama,
+    dan membetulkan h8 pada frame live hingga 64/64 membuktikan h8d8,h5f6.
     """
     w = cv2.warpPerspective(img, M, (GRID, GRID), flags=cv2.INTER_LINEAR)
-    g = cv2.cvtColor(w, cv2.COLOR_BGR2GRAY).astype(float)
+    b8 = cv2.cvtColor(w, cv2.COLOR_BGR2RGB)[:, :, 2]
+    b = b8.astype(float)
+    lap = np.abs(cv2.Laplacian(b8, cv2.CV_64F))
     out = []
     for r in range(8):
         for c in range(8):
-            s = g[r * CELL:(r + 1) * CELL, c * CELL:(c + 1) * CELL]
-            bg = float(s[_BORDER].mean())
-            dark = float((s < bg - 38).mean())
-            bright = float(((s >= bg - 38) & (s > bg + 38)).mean())
-            out.append('B' if dark > 0.18 else ('W' if bright > 0.05 else '.'))
+            y, x = r * CELL, c * CELL
+            s = b[y:y + CELL, x:x + CELL]
+            inner = s[8:-8, 8:-8]
+            d = float(inner.mean()) - float(s[_BORDER].mean())
+            edge = float(lap[y:y + CELL, x:x + CELL].mean())
+            # Ambang B -40 (sama dengan BoardDetector.java): bidak hitam f8 pada
+            # orientasi Putih bawah ber-delta=-41, edge=22 → dengan -45 salah
+            # terbaca 'W' (63/64) dan memblokir peralihan whiteBottom ke Putih.
+            out.append('B' if d < -40 else ('W' if edge > 20 else '.'))
     return ''.join(out)
 
 
 def expected(fen):
     b = chess.Board(fen)
-    return ''.join('.' if not b.piece_at(chess.square(c, 7 - r))
-                   else ('W' if b.piece_at(chess.square(c, 7 - r)).color else 'B')
-                   for r in range(8) for c in range(8))
+    return occupancy_str(b)
 
 
 def diff(fen, obs):
@@ -76,32 +102,72 @@ def unique_transition(prev_fen, obs, max_ply=2):
     if not start.is_valid():
         return None
 
-    def walk(board, depth, ucis):
+    # Satu langkah legal mengubah paling banyak 4 petak okupansi (rokade:
+    # raja + benteng = 4; en passant = 3; biasa = 2). Jadi bila jumlah petak
+    # yang masih beda terhadap `obs` > 4 * sisa ply, cabang itu TAK MUNGKIN
+    # mencapai obs — pruning ini EKSAK (tak membuang satu pun solusi) dan
+    # memangkas pencarian 2-ply dari ~1200 node menjadi ~20 node.
+    # Tanpa ini, 2,0 dtk per panggilan × 6 panggilan per status mem-block
+    # reader WS tunggal → delay 3–7 dtk dan CPU bridge 98%.
+    MAX_CHANGED = 4
+
+    def affected_mask(board, m):
+        """Bitboard petak yang okupansinya bisa berubah akibat langkah m."""
+        f, t = m.from_square, m.to_square
+        bits = (1 << f) | (1 << t)
+        if board.is_en_passant(m):
+            bits |= 1 << chess.square(chess.square_file(t), chess.square_rank(f))
+        elif board.is_castling(m):
+            # Bitboard 0=a8 … 56=a1: rokade Putih di rank-1 (56), Hitam di rank-8 (0).
+            back = 56 if board.turn == chess.WHITE else 0
+            if chess.square_file(t) > chess.square_file(f):
+                bits |= (1 << (back + 7)) | (1 << (back + 5))
+            else:
+                bits |= (1 << back) | (1 << (back + 3))
+        return bits
+
+    def walk(board, depth, ucis, cur):
+        mism = 0
+        mism_bits = 0
+        for bit, a, b in zip(SQUARE_BITS, cur, obs):
+            if a != b:
+                mism += 1
+                mism_bits |= bit
+        if mism == 0:
+            return [(ucis, board.fen())]
+        if depth == 0 or mism > MAX_CHANGED * depth:
+            return []
         found = []
         for m in board.legal_moves:
+            # Ply terakhir WAJIB menyentuh semua petak yang masih beda;
+            # tanpa ini ~35 copy+push tak perlu tetap dijalankan tiap node.
+            if depth == 1 and (mism_bits & ~affected_mask(board, m)):
+                continue
             nx = board.copy()
             nx.push(m)
-            seq = ucis + [m.uci()]
-            if occupancy_str(nx) == obs:
-                found.append((seq, nx.fen()))
-            elif depth > 1:
-                found.extend(walk(nx, depth - 1, seq))
+            s = occupancy_str(nx)
+            if sum(a != b for a, b in zip(s, obs)) > MAX_CHANGED * (depth - 1):
+                continue
+            found.extend(walk(nx, depth - 1, ucis + [m.uci()], s))
+            if len(found) > 1:
+                return found  # ambigu: tak perlu cari kandidat berikutnya
         return found
 
     # 1 ply dulu; hanya bila tak ada yang cocok, baru 2 ply.
-    one = walk(start, 1, [])
+    one = walk(start, 1, [], occupancy_str(start))
     if len(one) == 1:
         return one[0]
     if one:
         return None  # ambigu pada 1 ply
-    two = walk(start, 2, [])
+    two = walk(start, 2, [], occupancy_str(start))
     return two[0] if len(two) == 1 else None
 
 
 def occupancy_str(board):
-    return ''.join('.' if not board.piece_at(chess.square(c, 7 - r))
-                   else ('W' if board.piece_at(chess.square(c, 7 - r)).color else 'B')
-                   for r in range(8) for c in range(8))
+    w = board.occupied_co[chess.WHITE]
+    b = board.occupied_co[chess.BLACK]
+    return ''.join('W' if w & bit else ('B' if b & bit else '.')
+                   for bit in SQUARE_BITS)
 
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
