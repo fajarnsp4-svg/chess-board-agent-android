@@ -66,6 +66,12 @@ DESYNC_WINDOW_S = 30.0
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
 STATE_PATH = "/root/opencode/chess-agent/bridge_state.json"
 HISTORY_MAX = 60
+# Bukti otomatis saat resync posisi-sama berulang (diagnostik stuck/capture stale).
+# Hanya menyalin frame+state ke file terpisah; tidak mengubah keputusan FEN/gestur.
+EVIDENCE_DIR = "/root/opencode/chess-agent/evidence"
+EVIDENCE_STALL_S = 45.0   # usia minimum episode sebelum simpan bukti
+EVIDENCE_REPEAT_S = 120.0 # jarak minimum antar bukti untuk episode/key yang sama
+
 # Quad otoritatif ter-normalisasi (0..1) — satu-satunya sumber kebenaran geometri
 # papan iQOO, dipakai baik oleh gerbang FEN STB maupun kalibrasi di APK agen.
 QUAD_N_STR = ",".join("%.6f" % v for v in board_geom.QUAD_N)
@@ -458,6 +464,10 @@ class Bridge:
         # plus HOLD bila kandidat FEN ambigu menetap (turn bertentangan).
         self.ambiguous_key = None
         self.ambiguous_since = 0.0
+        # Bukti otomatis "posisi sama berulang" (diagnostik capture stale/stuck).
+        self._stall_key = None
+        self._stall_since = 0.0
+        self._stall_last_evidence_ts = 0.0
         self.uci = None
         if args.sf or (args.adb and args.sf_remote):
             if args.adb:
@@ -726,6 +736,61 @@ class Bridge:
         for p in peers:
             send_text(p, obj)
 
+    def _capture_stall_evidence(self, fen, obs, n, bad, reason):
+        """Simpan bukti frame+state saat posisi fisik sama berulang lama.
+
+        Diagnostik saja: tidak mengubah FEN/hold/resync. Dipakai untuk kasus
+        frame 64/64 identik dengan state (mis. capture stale) agar frame tidak
+        hilang tertimpa last_frame.jpg berikutnya.
+        """
+        try:
+            key = (fen or "", n)
+            now = time.time()
+            if key != self._stall_key:
+                self._stall_key = key
+                self._stall_since = now
+                self._stall_last_evidence_ts = 0.0
+                return
+            age = now - self._stall_since
+            if age < EVIDENCE_STALL_S:
+                return
+            if (now - self._stall_last_evidence_ts) < EVIDENCE_REPEAT_S:
+                return
+            os.makedirs(EVIDENCE_DIR, exist_ok=True)
+            ts = time.strftime("%Y%m%d-%H%M%S")
+            base = os.path.join(EVIDENCE_DIR, "stall_%s_%s" % (ts, str(n)))
+            frame_src = FRAME_PATH
+            frame_dst = base + ".jpg"
+            if os.path.exists(frame_src):
+                with open(frame_src, "rb") as f:
+                    data = f.read()
+                tmp = frame_dst + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, frame_dst)
+            meta = {
+                "ts": ts,
+                "reason": reason,
+                "fen": fen,
+                "side": self.state.get("side"),
+                "view_side": self.state.get("viewSide"),
+                "match": n,
+                "bad": bad[:8],
+                "stall_age_s": round(age, 1),
+                "last_play": self.state.get("last_play"),
+                "hold": self.hold,
+                "agent": self.state.get("agent"),
+            }
+            tmp = base + ".json"
+            with open(tmp, "w") as f:
+                json.dump(meta, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, base + ".json")
+            self._stall_last_evidence_ts = now
+            print("[bridge] bukti stuck disimpan:", base + ".jpg", "(%d/64, %.0fs)" % (n, age),
+                  flush=True)
+        except Exception as e:
+            print("[bridge] gagal simpan bukti stuck:", e, flush=True)
+
     def request_resync(self, sock=None):
         with self.lock:
             fen = self.state.get("fen") or ""
@@ -765,6 +830,8 @@ class Bridge:
             if obs_raw is not None else None
         if fen and obs is not None:
             n, bad = fen_matches(fen, obs)
+            if n == 64:
+                self._capture_stall_evidence(fen, obs, n, bad, "resync-gate-64/64-sama")
             if n != 64:
                 if self.mismatch_persists(obs) and (
                         fen_tolerant_ok(fen, obs) or fen_tolerant_ok(fen, obs[::-1])):
