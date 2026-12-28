@@ -27,45 +27,46 @@ _BORDER[3:-3, 3:-3] = False
 # bg-48 memisahkan bidak hitam (dark>=0,214) dari bidak putih (dark<=0,165);
 # identik dengan BoardDetector di APK agen.
 DARK_DELTA = 48
+# Konfirmasi kanal R sebelum mengklasifikasikan 'B' dari kanal B (v1.0.57,
+# identik dengan BoardDetector.DARK_R_CONFIRM): highlight hangat (kuning/merah
+# pada petak skak/last-move) menekan kanal B pada bidak PUTIH hingga < -40,
+# namun R tetap terang. Bidak hitam asli gelap di kedua kanal (deltaR <= -21,7
+# pada frame nyata), jadi ambang -18 menjaga semua bidak hitam tetap terbaca.
+DARK_R_CONFIRM = -18.0
 
 
-def occupancy(img):
-    """Baca keberdaan + warna bidak per petak; indeks 0 = a8, 63 = h1.
+def occupancy_detail(img):
+    """Okupansi + metrik mentah (delta B, delta R, edge) per petak.
 
     Identik dengan BoardDetector.occFromBlue di APK agen.
-
-    Fakta live 2026-12-28 03:50: papan fisik sudah 2 ply di depan FEN bridge
-    (h8d8, h5f6), tapi klasifier grayscale lama memberi false-'W' di h8
-    (bright=0,053 vs ambang 0,05; piksel h8 identik dengan petak kosong b8/f8).
-    Satu petak palsu itu menghalangi bukti transisi legal 2 ply → 0 kandidat FEN
-    → resync FEN basi berulang → agen reconnect/macet.
-
-    Klasifier baru memakai kanal B (hampir kebal terhadap highlight cyan
-    last-move yang menurunkan kanal R hingga -140) dengan background tepi
-    lokal petak itu sendiri:
-      - bidak hitam: center-B jauh lebih gelap dari tepi (d < -45),
-      - bidak putih: tekstur/tepi kuat (Laplacian |mean| > 20),
-      - kosong (termasuk petak highlight): d >= -45 & edge <= 20.
-    Tervalidasi 30/30 frame arsip 412x900 identik dengan klasifier lama,
-    dan membetulkan h8 pada frame live hingga 64/64 membuktikan h8d8,h5f6.
     """
     w = cv2.warpPerspective(img, M, (GRID, GRID), flags=cv2.INTER_LINEAR)
-    b8 = cv2.cvtColor(w, cv2.COLOR_BGR2RGB)[:, :, 2]
-    b = b8.astype(float)
-    lap = np.abs(cv2.Laplacian(b8, cv2.CV_64F))
-    out = []
-    for r in range(8):
+    rgb = cv2.cvtColor(w, cv2.COLOR_BGR2RGB).astype(float)
+    b = rgb[:, :, 2]
+    r = rgb[:, :, 0]
+    lap = np.abs(cv2.Laplacian(b.astype(np.uint8), cv2.CV_64F))
+    out, db, dr, edge_all = [], [], [], []
+    for rr in range(8):
         for c in range(8):
-            y, x = r * CELL, c * CELL
-            s = b[y:y + CELL, x:x + CELL]
-            inner = s[8:-8, 8:-8]
-            d = float(inner.mean()) - float(s[_BORDER].mean())
+            y, x = rr * CELL, c * CELL
+            sb = b[y:y + CELL, x:x + CELL]
+            sr = r[y:y + CELL, x:x + CELL]
+            inner_b, inner_r = sb[8:-8, 8:-8], sr[8:-8, 8:-8]
+            d = float(inner_b.mean()) - float(sb[_BORDER].mean())
+            d_r = float(inner_r.mean()) - float(sr[_BORDER].mean())
             edge = float(lap[y:y + CELL, x:x + CELL].mean())
+            db.append(d); dr.append(d_r); edge_all.append(edge)
             # Ambang B -40 (sama dengan BoardDetector.java): bidak hitam f8 pada
             # orientasi Putih bawah ber-delta=-41, edge=22 → dengan -45 salah
             # terbaca 'W' (63/64) dan memblokir peralihan whiteBottom ke Putih.
-            out.append('B' if d < -40 else ('W' if edge > 20 else '.'))
-    return ''.join(out)
+            dark = d < -40 and d_r < DARK_R_CONFIRM
+            out.append('B' if dark else ('W' if edge > 20 else '.'))
+    return {"occ": ''.join(out), "delta_b": db, "delta_r": dr, "edge": edge_all}
+
+
+def occupancy(img):
+    """Baca keberadaan + warna bidak per petak; indeks 0 = a8, 63 = h1."""
+    return occupancy_detail(img)["occ"]
 
 
 def expected(fen):
@@ -78,6 +79,20 @@ def diff(fen, obs):
     e = expected(fen)
     return ["%s:%s/%s" % (SQUARES[i], obs[i], e[i])
             for i in range(64) if obs[i] != e[i]]
+
+
+def diff_detail(fen, obs, detail=None):
+    """Seperti diff(), dengan metrik (B/R/edge) untuk diagnostik highlight."""
+    e = expected(fen)
+    out = []
+    for i in range(64):
+        if obs[i] != e[i]:
+            s = "%s:%s/%s" % (SQUARES[i], obs[i], e[i])
+            if detail:
+                s += "(B=%.0f,R=%.0f,E=%.0f)" % (
+                    detail["delta_b"][i], detail["delta_r"][i], detail["edge"][i])
+            out.append(s)
+    return out
 
 
 def match(fen, path='/root/opencode/chess-agent/last_frame.jpg'):

@@ -6,7 +6,7 @@ Folder ini adalah **satu sumber dokumentasi** untuk seluruh sistem, sengaja diku
 docs/
 ├── README.md          ← indeks ini (mulai dari sini)
 ├── arsitektur.md      ← topologi, alur 1 langkah, otoritas data, protokol WS/HTTP
-├── agen-iqoo.md       ← APK agen gestur di iQOO (non-root, tanpa ADB) v1.0.56
+├── agen-iqoo.md       ← APK agen gestur di iQOO (non-root, tanpa ADB) v1.0.57
 ├── agen-stb.md        ← bridge.py :8765 + systemd + otoritas FEN & recovery
 ├── agen-mi17.md       ← WebView/Stockfish 19 Full di Mi 17 + CDP + engine loop
 ├── operasional.md     ← runbook harian, log, troubleshooting, riwayat akar bug
@@ -17,7 +17,7 @@ docs/
 
 | Agen | Lokasi | Peran | Kode utama |
 | --- | --- | --- | --- |
-| **iQOO** | `192.168.50.84`, tanpa ADB, non-root | Baca papan fisik (okupansi 64/64) + eksekusi drag bidak lewat Accessibility | `com.fajar.chessagent` v1.0.56 (`app/src/main/java/com/fajar/chessagent/`) |
+| **iQOO** | `192.168.50.84`, tanpa ADB, non-root | Baca papan fisik (okupansi 64/64) + eksekusi drag bidak lewat Accessibility | `com.fajar.chessagent` v1.0.57 (`app/src/main/java/com/fajar/chessagent/`) |
 | **STB** | `192.168.50.106:8765` (arm-64, Armbian) | Otoritas FEN/quad/viewSide, bukti transisi legal, recovery desync, orkestrasi | `bridge.py`, `board_occ.py`, `chess-*.service` |
 | **Mi 17** | WS CDP langsung `:9239` via modul KSU `mi17_cdp_direct` (tanpa ADB) | Menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full) sebagai lawan CPU | `mi17_engine_loop.py`, `mi17_webview_bridge.py`, `module/` |
 
@@ -44,4 +44,4 @@ docs/
 
 Jalur Mi 17 **tanpa ADB** (`adb-auto`/`adb forward` tidak dipakai); daemon `cdp_direct` dan WebUI modul **tanpa log** agar ringan.
 
-Repo: `fajarnsp4-svg/chess-board-agent-android` (branch `master`, baseline `9f7e1f3`), rilis APK terbaru **v1.0.56**.
+Repo: `fajarnsp4-svg/chess-board-agent-android` (branch `master`), rilis APK terbaru **v1.0.57**.

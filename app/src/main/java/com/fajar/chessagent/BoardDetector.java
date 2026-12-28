@@ -179,7 +179,20 @@ public final class BoardDetector {
         public final double[] dark = new double[64];
         public final double[] bright = new double[64];
         public final double[] bg = new double[64];
+        /** Selisih kanal R (tengah - tepi) per petak, untuk konfirmasi warna & diagnostik. */
+        public final double[] red = new double[64];
     }
+
+    /**
+     * Konfirmasi kanal R sebelum menyimpulkan bidak hitam dari kanal B.
+     * Highlight hangat (kuning/merah/oranye pada petak skak atau last-move)
+     * menekan kanal B hingga < -40 pada bidak PUTIH, tetapi kanal R justru
+     * tetap terang/naik. Bidak hitam asli gelap di KEDUA kanal, jadi syarat
+     * `deltaR < -18` menolak false-'B' tanpa melonggarkan deteksi bidak hitam
+     * (deltaR bidak hitam pada frame nyata <= -21,7), empty, maupun highlight
+     * cyan (kanal B tidak berubah).
+     */
+    public static final float DARK_R_CONFIRM = -18f;
 
     public static char[] occupancy(Mat rgba, float[] logicalCorners) {
         return occupancyMetrics(rgba, logicalCorners).occ;
@@ -204,33 +217,46 @@ public final class BoardDetector {
     public static OccMetrics occupancyMetricsWarped(Mat warped) {
         Mat b8 = new Mat();
         Mat b = new Mat();
+        Mat r8 = new Mat();
+        Mat r = new Mat();
         Mat lap = new Mat();
         Mat lap32 = new Mat();
         try {
-            // warped = RGBA: kanal 2 = B. Kanal B hampir kebal terhadap
-            // highlight cyan last-move yang menurunkan kanal R hingga -140.
+            // warped = RGBA: kanal 2 = B (kebal highlight cyan), kanal 0 = R
+            // (konfirmasi agar highlight hangat tak mengubah Putih jadi Hitam).
             Core.extractChannel(warped, b8, 2);
+            Core.extractChannel(warped, r8, 0);
             Imgproc.Laplacian(b8, lap, CvType.CV_64F);
             b8.convertTo(b, CvType.CV_32F);
+            r8.convertTo(r, CvType.CV_32F);
             lap.convertTo(lap32, CvType.CV_32F);
             float[] bv = new float[GRID * GRID];
+            float[] rv = new float[GRID * GRID];
             float[] lv = new float[GRID * GRID];
             b.get(0, 0, bv);
+            r.get(0, 0, rv);
             lap32.get(0, 0, lv);
-            return occFromBlue(bv, lv);
+            return occFromBlue(bv, rv, lv);
         } finally {
-            b8.release(); b.release(); lap.release(); lap32.release();
+            b8.release(); b.release(); r8.release(); r.release();
+            lap.release(); lap32.release();
         }
     }
 
-    /** Klasifikasi 3 kelas ('.'/'W'/'B') dari kanal B + Laplacian 32F GRID x GRID. */
+    /** Klasifikasi 3 kelas ('.'/'W'/'B') dari kanal B + Laplacian 32F GRID x GRID (tanpa R). */
     static OccMetrics occFromBlue(float[] b, float[] lap) {
+        return occFromBlue(b, null, lap);
+    }
+
+    /** Klasifikasi 3 kelas dengan konfirmasi kanal R (r == null → mode warisan/unit-test). */
+    static OccMetrics occFromBlue(float[] b, float[] r, float[] lap) {
         OccMetrics m = new OccMetrics();
         double cellArea = (double) CELL * CELL;
-        for (int r = 0; r < 8; r++) {
+        for (int r0 = 0; r0 < 8; r0++) {
             for (int c = 0; c < 8; c++) {
-                int base = (r * CELL) * GRID + c * CELL;
+                int base = (r0 * CELL) * GRID + c * CELL;
                 double bg = 0, inner = 0, edge = 0;
+                double bgR = 0, innerR = 0;
                 int nBorder = 0, nInner = 0;
                 for (int y = 0; y < CELL; y++) {
                     int row = base + y * GRID;
@@ -239,15 +265,20 @@ public final class BoardDetector {
                         edge += Math.abs(lap[i]);
                         if (x < 3 || x >= CELL - 3 || y < 3 || y >= CELL - 3) {
                             bg += b[i]; nBorder++;
+                            if (r != null) bgR += r[i];
                         } else if (x >= 8 && x < CELL - 8 && y >= 8 && y < CELL - 8) {
                             inner += b[i]; nInner++;
+                            if (r != null) innerR += r[i];
                         }
                     }
                 }
                 double delta = inner / Math.max(1, nInner) - bg / Math.max(1, nBorder);
+                double deltaR = r == null ? 0 :
+                        innerR / Math.max(1, nInner) - bgR / Math.max(1, nBorder);
                 double edgeMean = edge / cellArea;
-                int sq = r * 8 + c;
+                int sq = r0 * 8 + c;
                 m.bg[sq] = delta;
+                m.red[sq] = deltaR;
                 m.dark[sq] = edgeMean;
                 m.bright[sq] = 0;
                 // Sama persis dengan board_occ.occupancy di STB.
@@ -255,7 +286,12 @@ public final class BoardDetector {
                 // Putih bawah menghasilkan delta=-41, edge=22 → previously
                 // salah kelas 'W' (63/64) dan mengunci whiteBottom lama sehingga
                 // semua gestur Putih dikirim ke koordinat Hitam bawah.
-                m.occ[sq] = delta < -40 ? 'B' : (edgeMean > 20 ? 'W' : '.');
+                // Konfirmasi R (v1.0.57): deltaB < -40 + deltaR >= -18 berarti
+                // kanal B ditekan highlight kuning/merah pada bidak PUTIH,
+                // bukan bidak hitam → jangan salah kelas 'B'.
+                boolean darkPiece = delta < -40
+                        && (r == null || deltaR < DARK_R_CONFIRM);
+                m.occ[sq] = darkPiece ? 'B' : (edgeMean > 20 ? 'W' : '.');
             }
         }
         return m;

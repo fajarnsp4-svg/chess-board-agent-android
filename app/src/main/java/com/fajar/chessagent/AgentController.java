@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.56";
+    public static final String APP_VERSION = "1.0.57";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -653,7 +653,9 @@ public final class AgentController {
                         .append(':').append(m.occ[i]).append('/').append(exp[i])
                         .append("(d=").append(String.format(java.util.Locale.US, "%.3f", m.dark[i]))
                         .append(",b=").append(String.format(java.util.Locale.US, "%.3f", m.bright[i]))
-                        .append(",bg=").append((int) m.bg[i]).append(')');
+                        .append(",bg=").append((int) m.bg[i])
+                        .append(",r=").append(String.format(java.util.Locale.US, "%.1f", m.red[i]))
+                        .append(')');
                 n++;
             }
         }

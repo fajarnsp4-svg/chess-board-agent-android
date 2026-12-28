@@ -219,9 +219,22 @@ def fresh_occupancy(b, timeout=0.45):
     img = board_occ.cv2.imread(FRAME_PATH)
     if img is None:
         return None
-    obs = board_occ.occupancy(img)
-    b._occ_cache = (mtime1, obs)
+    det = board_occ.occupancy_detail(img)
+    obs = det["occ"]
+    b._occ_cache = (mtime1, obs, det)
     return obs
+
+
+def fresh_detail(b):
+    """Metrik B/R/edge dari frame yang terakhir di-decode fresh_occupancy()."""
+    cache = getattr(b, "_occ_cache", None)
+    if not cache or len(cache) < 3:
+        return None
+    try:
+        mtime = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
+    except OSError:
+        return None
+    return cache[2] if cache[0] == mtime and mtime > 0 else None
 
 
 def fen_matches(fen, obs):
@@ -752,12 +765,19 @@ class Bridge:
                 except Exception:
                     pass
             return fen
+        det = None
         for tag, f in (("state", prev), ("claimed", claimed)):
             if f:
                 n, bad = fen_matches(f, obs)
+                if bad and n < 64:
+                    if det is None:
+                        det = fresh_detail(self)
+                    bad_str = ", ".join(board_occ.diff_detail(f, obs, det)[:6])
+                else:
+                    bad_str = ", ".join(bad[:6])
                 print("[bridge] %s: %s %d/64%s: %s"
                       % (source, tag, n,
-                         (" beda " + ", ".join(bad[:6])) if bad else "", f),
+                         (" beda " + bad_str) if bad else "", f),
                       flush=True)
         print("[bridge] %s: %d kandidat FEN (ambigu/tak ada bukti unik); "
               "minta FEN otoritatif" % (source, len(cands)), flush=True)

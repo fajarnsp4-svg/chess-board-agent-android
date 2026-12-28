@@ -138,4 +138,48 @@ public class BoardDetectorMathTest {
         assertTrue(m.dark[56] > 20.0);      // a2 = 'P' (putih)
         assertTrue(m.dark[28] < 20.0);      // e5 = kosong
     }
+
+    @Test public void occFromBlueDarkRConfirmRejectsWarmHighlightOnWhitePiece() {
+        // Kasus nyata 2026-12-29 00:49:55: raja Putih berpindah f2->e2 pada
+        // petak highlight last-move; kanal B turun < -40 sehingga terbaca 'B'
+        // (e2:B/., f2:./W = 62/64) → highlight-tolerant 7 dtk → HOLD → Mi17 diam.
+        // Konfirmasi kanal R membedakan bidak hitam asli (gelap di R & B)
+        // dari bidak putih pada highlight hangat (B turun, R tetap terang).
+        int CELL = BoardDetector.CELL, GRID = BoardDetector.GRID;
+        float[] b = new float[GRID * GRID];
+        float[] r = new float[GRID * GRID];
+        float[] lap = new float[GRID * GRID];
+        for (int y = 0; y < GRID; y++) {
+            for (int x = 0; x < GRID; x++) {
+                int i = y * GRID + x;
+                int lx = x % CELL, ly = y % CELL;
+                boolean border = lx < 3 || lx >= CELL - 3 || ly < 3 || ly >= CELL - 3;
+                boolean inner = lx >= 8 && lx < CELL - 8 && ly >= 8 && ly < CELL - 8;
+                b[i] = 180f; r[i] = 180f;
+                if (inner) {
+                    int sq = (y / CELL) * 8 + (x / CELL);
+                    if (sq == 0) {           // a8: bidak hitam asli
+                        b[i] = 100f; r[i] = 100f;
+                    } else if (sq == 1) {    // b8: highlight hangat di atas bidak putih
+                        b[i] = 100f; r[i] = 220f;
+                        lap[i] = ((lx + ly) % 2 == 0) ? 60f : -60f;
+                    } else if (sq == 2) {    // c8: highlight hangat di atas petak kosong
+                        b[i] = 100f; r[i] = 220f;
+                    }
+                }
+            }
+        }
+        BoardDetector.OccMetrics m = BoardDetector.occFromBlue(b, r, lap);
+        assertEquals('B', m.occ[0]);
+        assertEquals(-80.0, m.bg[0], 0.01);
+        assertEquals(-80.0, m.red[0], 0.01);
+        assertEquals('W', m.occ[1]);  // dulu salah 'B' (deltaB -80, edge 45)
+        assertEquals('.', m.occ[2]);  // highlight kosong tetap kosong
+        assertEquals('.', m.occ[3]);
+        // Mode warisan (r == null) tetap identik dengan klasifier lama.
+        char[] legacy = BoardDetector.occFromBlue(b, lap).occ;
+        assertEquals('B', legacy[0]);
+        assertEquals('B', legacy[1]);
+        assertEquals('.', legacy[2]);
+    }
 }
