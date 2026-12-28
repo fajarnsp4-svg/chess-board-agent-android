@@ -302,27 +302,35 @@ def main():
                         print("[engine-loop] WebView sudah sesuai playerSide=%s (FEN %s)"
                               % (webview_side, cur0["fen"]), flush=True)
                     else:
-                        before = cur0
-                        res = json.loads(cmd_setup(cl, webview_side))
+                        res = json.loads(cmd_setup(cl, webview_side,
+                                                   view_side or webview_side))
                         configured_side = side
                         last_opponent = None
                         print("[engine-loop] setup sisi agen=%s -> WebView playerSide=%s (%s)"
                               % (side, webview_side, res), flush=True)
-                        # Bila agen jadi Putih (CPU WebView = Hitam), CPU jalan
-                        # lebih dulu → tunggu pembuka saat setup. Bila agen Hitam
-                        # tidak ada pembuka CPU: jangan menunggu 12 dtk sia-sia
-                        # (sumber delay awal partai 22:23:02–22:23:14).
+                        # Bila agen jadi Putih (CPU WebView = Hitam, cpuSide=w),
+                        # CPU jalan lebih dulu → tunggu pembuka saat setup. Bila
+                        # agen Hitam tidak ada pembuka CPU: jangan menunggu sia-sia.
+                        # Deteksi pembuka dari FEN WebView = tepat 1 langkah CPU
+                        # legal dari FEN bridge (bukan moveCount di caturGames,
+                        # yang masih menyimpan jumlah langkah partai lama →
+                        # dulu selalu menunggu penuh 12 dtk).
                         if webview_side == "b":
                             deadline = time.time() + 12
                             while time.time() < deadline:
                                 cur = cmd_state(cl)
-                                if (cur["lastRecordedMover"] == cur["cpuSide"]
-                                        and cur["lastRecordedUci"]
-                                        and cur["moveCount"] > before.get("moveCount", 0)):
-                                    post_play(base, cur["lastRecordedUci"])
-                                    print("[engine-loop] pembuka CPU -> play %s"
-                                          % cur["lastRecordedUci"], flush=True)
-                                    break
+                                auto_uci = cpu_reply_uci(fen, cur["fen"], webview_side)
+                                if (auto_uci
+                                        and cur.get("lastRecordedMover") == cur.get("cpuSide")
+                                        and cur.get("lastRecordedUci") == auto_uci):
+                                    now_st = get_state(base)
+                                    if same_position(now_st.get("fen"), fen):
+                                        post_play(base, auto_uci)
+                                        pending_play = (placement, auto_uci,
+                                                        time.time(), 1)
+                                        print("[engine-loop] pembuka CPU -> play %s"
+                                              % auto_uci, flush=True)
+                                        break
                                 time.sleep(0.25)
                         continue
 

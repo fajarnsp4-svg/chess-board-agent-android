@@ -234,18 +234,28 @@ def cmd_state(c):
     return json.loads(c.eval(STATE_JS))
 
 
-def cmd_setup(c, side):
-    """Set sisi 'pemain' (= lawan yang langkahnya terdeteksi di iQOO) lalu reset papan."""
+def cmd_setup(c, side, view_side=None):
+    """Set sisi 'pemain' (= lawan yang langkahnya terdeteksi di iQOO) lalu reset papan.
+
+    `resetGame()` di WebView menyetel viewSide = playerSide; bila agen iQOO Putih
+    (playerSide='b' di Mi 17) orientasi jadi Hitam bawah / kebalik dari iQOO.
+    `view_side` (otoritatif dari bridge) langsung diterapkan setelah reset agar
+    tidak ada jeda papan terbalik saat menunggu pembuka CPU.
+    """
     side = side.lower()
     if side not in ("w", "b"):
         raise ValueError("side harus w atau b")
+    vs = (view_side or side).lower()
+    if vs not in ("w", "b"):
+        raise ValueError("viewSide harus w atau b")
     return c.eval("""(()=>{
       window.__fenPly = 0;  // partai baru: profil pembukaan dihitung dari 0
       const sel=document.getElementById('side');
       if(sel){ sel.value='%s'; sel.dispatchEvent(new Event('change',{bubbles:true})); }
       else { playerSide='%s'; cpuSide=playerSide==='w'?'b':'w'; viewSide=playerSide; resetGame(); }
-      return JSON.stringify({playerSide, cpuSide, fen: boardToFen()});
-    })()""" % (side, side))
+      viewSide='%s'; render(); updateStatus(); saveLive();
+      return JSON.stringify({playerSide, cpuSide, viewSide, fen: boardToFen()});
+    })()""" % (side, side, vs))
 
 
 def cmd_view_side(c, side):
