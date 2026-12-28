@@ -396,6 +396,7 @@ class Bridge:
         # mengirim beberapa hello dalam satu reconnect; replay berulang
         # mengirim 2 gestur drag berdekatan yang saling membatalkan).
         self.last_play_placement = None
+        self.last_play_ts = 0
         self.replay_sent = False
         # Kirim calibrate sekali per koneksi WebSocket arena baru: instance agen
         # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
@@ -507,6 +508,7 @@ class Bridge:
             self.state["last_play"] = uci
             f = self.state.get("fen") or ""
             self.last_play_placement = f.split()[0] if f else None
+            self.last_play_ts = time.time()
             self.replay_sent = False
             target = self.arena
         if target is None:
@@ -876,6 +878,7 @@ class Bridge:
             # bridge sementara engine loop sudah STOP → deadlock tak ada aksi.
             if (r != "engine" and resync_fen and not self.replay_sent
                     and self.last_play_placement
+                    and time.time() - getattr(self, "last_play_ts", 0) < 20
                     and resync_fen.split()[0] == self.last_play_placement):
                 uci = self.state.get("last_play")
                 if uci:

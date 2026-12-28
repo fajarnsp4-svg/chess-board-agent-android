@@ -289,7 +289,15 @@ def main():
                 # Setup sisi sekali (atau saat sisi agen berubah).
                 if side != configured_side:
                     cur0 = cmd_state(cl)
-                    if cur0["playerSide"] == webview_side:
+                    # Jangan hanya percaya playerSide: WebView bisa masih
+                    # menyimpan partai lama dengan sisi yang sama → bestmove
+                    # usang ikut ter-post ke partai baru. Setup ulang bila FEN
+                    # bukan otoritas bridge DAN bukan tepat 1 langkah CPU di
+                    # depan (bestmove yang belum sempat dilaporkan ke bridge).
+                    already_ok = (cur0["playerSide"] == webview_side and bool(fen) and
+                                  (same_position(cur0["fen"], fen) or
+                                   bool(cpu_reply_uci(fen, cur0["fen"], webview_side))))
+                    if already_ok:
                         configured_side = side
                         print("[engine-loop] WebView sudah sesuai playerSide=%s (FEN %s)"
                               % (webview_side, cur0["fen"]), flush=True)
