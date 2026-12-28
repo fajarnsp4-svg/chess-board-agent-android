@@ -94,6 +94,56 @@ public final class AgentController {
         } catch (Throwable ignored) { } finally { rgba.release(); }
     }
 
+    /**
+     * Terapkan orientasi otoritatif dari STB (bukti okupansi fisik 64/64 di sisi
+     * STB) tanpa bergantung pada auto-kalibrasi 64/64 lokal yang bisa mentok pada
+     * satu petak borderline. Quad + FEN + whiteBottom satu sumber kebenaran.
+     */
+    public static synchronized boolean applyAuthoritativeOrientation(
+            Context ctx, String viewSide, String fen, float[] quadNorm) {
+        AgentController c = instance;
+        if (c == null || (!"w".equals(viewSide) && !"b".equals(viewSide))) return false;
+        boolean wb = "w".equals(viewSide);
+        if (quadNorm != null) {
+            Mat rgba = previewMatForCalibration();
+            if (rgba != null) {
+                try {
+                    float[] quad = AgentSettings.scaleNormalizedQuad(
+                            quadNorm, rgba.width(), rgba.height());
+                    if (quad != null) {
+                        AgentSettings.setScreenCorners(ctx, quad, rgba.width(), rgba.height());
+                    }
+                } finally {
+                    rgba.release();
+                }
+            }
+        }
+        if (!AgentSettings.hasCalibration(ctx)) return false;
+        boolean changed = c.whiteBottom != wb;
+        AgentSettings.setWhiteBottom(ctx, wb);
+        c.whiteBottom = wb;
+        c.autoCalRequest = false;
+        synchronized (c.lock) {
+            c.stableCandidate = null;
+            c.stableCount = 0;
+            c.motionStable = 0;
+            if (fen != null && !fen.isEmpty()) {
+                try {
+                    ChessRules ref = ChessRules.fromFen(fen);
+                    c.state = ref;
+                    c.awaitingBoard = false;
+                    c.pendingPlayMove = null;
+                    c.playRetryStage = 0;
+                } catch (Throwable ignored) { }
+            }
+        }
+        c.refreshBaseline();
+        c.sendHello();
+        status("Orientasi otoritatif dari STB: " + (wb ? "Putih bawah" : "Hitam bawah")
+                + (changed ? " (diterapkan)" : " (sudah sesuai)"));
+        return true;
+    }
+
     /** Kirim identitas lengkap ke STB: FEN, sisi agen, orientasi & quad tersimpan. */
     private void sendHello() {
         boolean calibrated = AgentSettings.hasCalibration(app);
@@ -780,13 +830,26 @@ public final class AgentController {
                         pendingSide = s;
                         setAgentSide(s);
                     }
-                    autoCalRequest = true;
+                    String vs = o.optString("viewSide", "");
+                    if ("w".equals(vs) || "b".equals(vs)) {
+                        // STB sudah membuktikan orientasi + FEN dari papan fisik
+                        // 64/64 → terapkan langsung (tanpa gate 64/64 lokal yang
+                        // rapuh pada satu petak borderline).
+                        applyAuthoritativeOrientation(app, vs,
+                                fen.isEmpty() ? null : fen, nq);
+                    } else {
+                        autoCalRequest = true;
+                    }
                     break;
                 }
                 case "side": {
                     String s = o.optString("side", "");
                     pendingSide = s;
                     setAgentSide(s);
+                    String vs = o.optString("viewSide", "");
+                    if ("w".equals(vs) || "b".equals(vs)) {
+                        applyAuthoritativeOrientation(app, vs, null, null);
+                    }
                     break;
                 }
                 case "viewSide": {

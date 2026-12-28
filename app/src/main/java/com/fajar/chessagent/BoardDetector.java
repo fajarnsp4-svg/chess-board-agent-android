@@ -251,7 +251,11 @@ public final class BoardDetector {
                 m.dark[sq] = edgeMean;
                 m.bright[sq] = 0;
                 // Sama persis dengan board_occ.occupancy di STB.
-                m.occ[sq] = delta < -45 ? 'B' : (edgeMean > 20 ? 'W' : '.');
+                // Ambang B -40 (bukan -45): bidak hitam di f8 pada orientasi
+                // Putih bawah menghasilkan delta=-41, edge=22 → previously
+                // salah kelas 'W' (63/64) dan mengunci whiteBottom lama sehingga
+                // semua gestur Putih dikirim ke koordinat Hitam bawah.
+                m.occ[sq] = delta < -40 ? 'B' : (edgeMean > 20 ? 'W' : '.');
             }
         }
         return m;
