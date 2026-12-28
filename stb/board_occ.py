@@ -27,14 +27,17 @@ _BORDER[3:-3, 3:-3] = False
 # bg-48 memisahkan bidak hitam (dark>=0,214) dari bidak putih (dark<=0,165);
 # identik dengan BoardDetector di APK agen.
 DARK_DELTA = 48
-# Konfirmasi kanal R sebelum mengklasifikasikan 'B' dari kanal B (v1.0.58,
-# identik dengan BoardDetector.DARK_R_CONFIRM): highlight hangat (kuning/merah
-# pada petak skak/last-move) menekan kanal B pada bidak PUTIH hingga < -40,
-# namun R tetap terang (deltaR >= +16 pada log nyata). Pion hitam asli bisa
-# ber-deltaR = -16/-17 (e5 -16, c7 -17, d6 -16/-17 pada log >=60/64), sehingga
-# ambang -12 (v1.0.58; -18 di v1.0.57 terlalu ketat → d6:./B → resync gagal)
-# menolak false-'B' tanpa menolak bidak hitam mana pun.
-DARK_R_CONFIRM = -12.0
+# Konfirmasi kanal R sebelum mengklasifikasikan 'B' dari kanal B (v1.0.59,
+# identik dengan BoardDetector.DARK_R_CONFIRM / DARK_B_OVERRIDE): highlight
+# hangat (kuning/merah pada petak skak/last-move) menekan kanal B pada bidak
+# PUTIH hingga < -40, namun R naik (deltaR >= +16 pada log & uji sintetis).
+# Bidak hitam asli selalu ber-deltaR < 0: pion d6/e5/c7 -16/-17, raja e8 di
+# highlight skak merah (Bb5+) -3. Ambang -18 (v1.0.57) menolak pion d6, -12
+# (v1.0.58) menolak raja e8 → v1.0.59 memakai R < 0 dengan override B < -90
+# untuk bidak hitam sangat gelap pada highlight merah kuat (putih ber-highlight
+# maks deltaB = -88 pada uji a=0,65), tanpa menolak bidak hitam mana pun.
+DARK_R_CONFIRM = 0.0
+DARK_B_OVERRIDE = -90.0
 
 
 def occupancy_detail(img):
@@ -61,7 +64,7 @@ def occupancy_detail(img):
             # Ambang B -40 (sama dengan BoardDetector.java): bidak hitam f8 pada
             # orientasi Putih bawah ber-delta=-41, edge=22 → dengan -45 salah
             # terbaca 'W' (63/64) dan memblokir peralihan whiteBottom ke Putih.
-            dark = d < -40 and d_r < DARK_R_CONFIRM
+            dark = d < -40 and (d_r < DARK_R_CONFIRM or d < DARK_B_OVERRIDE)
             out.append('B' if dark else ('W' if edge > 20 else '.'))
     return {"occ": ''.join(out), "delta_b": db, "delta_r": dr, "edge": edge_all}
 

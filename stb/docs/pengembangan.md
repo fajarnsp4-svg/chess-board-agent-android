@@ -12,7 +12,7 @@ Jika sesi chat baru dibuka untuk mengembangkan sistem ini, mulai dengan membaca 
 | Unit systemd aktif | `/etc/systemd/system/chess-{bridge,engine}.service` | `stb/chess-{bridge,engine}.service` |
 | Sumber APK agen iQOO | — | `app/src/main/java/com/fajar/chessagent/` |
 | Aset WebView Mi 17 | `/tmp/opencode/chess-agent/mi17_index.html`, `mi17_engine.js`, `/tmp/opencode/stockfish_apk.js` | sumber di repo `chess-vs-cpu-android` |
-| Artefak APK terbaru | `/tmp/opencode/apk_v1058/app-arm64-v8a-debug.apk` | rilis GitHub `v1.0.58` |
+| Artefak APK terbaru | `/tmp/opencode/apk_v1059/app-arm64-v8a-debug.apk` | rilis GitHub `v1.0.59` |
 
 Padanan path PC-only: `C:\Users\Administrator\AppData\Local\Temp\opencode\` → `/root/opencode/`.
 

@@ -187,14 +187,17 @@ public final class BoardDetector {
      * Konfirmasi kanal R sebelum menyimpulkan bidak hitam dari kanal B.
      * Highlight hangat (kuning/merah/oranye pada petak skak atau last-move)
      * menekan kanal B hingga < -40 pada bidak PUTIH, tetapi kanal R justru
-     * tetap terang/naik. Bidak hitam asli gelap di KEDUA kanal, jadi syarat
-     * `deltaR < -12` menolak false-'B' tanpa melonggarkan deteksi bidak hitam
-     * (deltaR pion hitam nyata mencapai -16/-17 pada log ≥60/64; bidak putih/
-     * empty ber-highlight hangat ber-deltaR >= +16), empty, maupun highlight cyan
-     * (kanal B tidak berubah). Ambang -18 (v1.0.57) terlalu ketat dan salah
-     * menolak pion hitam di d6/e5/c7 → regresi v1.0.58 perbaiki ke -12.
+     * naik (deltaR >= +16 pada log & uji sintetis). Bidak hitam asli selalu
+     * ber-deltaR < 0 (pion d6/e5/c7 -16/-17, raja e8 di highlight skak merah
+     * -3), jadi `deltaR < 0` menolak false-'B' tanpa menolak bidak hitam.
+     * DARK_B_OVERRIDE = -90 mengamankan bidak hitam sangat gelap bila highlight
+     * merah kuat mendorong R ke >= 0, sementara bidak putih ber-highlight
+     * tak pernah mencapai deltaB < -90 (maks -88 pada uji sintetis a=0,65).
+     * Riwayat: -18 (v1.0.57) menolak pion d6, -12 (v1.0.58) menolak raja e8
+     * di skak Bb5+ → v1.0.59 pakai R < 0 + override B < -90.
      */
-    public static final float DARK_R_CONFIRM = -12f;
+    public static final float DARK_R_CONFIRM = 0f;
+    public static final float DARK_B_OVERRIDE = -90f;
 
     public static char[] occupancy(Mat rgba, float[] logicalCorners) {
         return occupancyMetrics(rgba, logicalCorners).occ;
@@ -288,11 +291,14 @@ public final class BoardDetector {
                 // Putih bawah menghasilkan delta=-41, edge=22 → previously
                 // salah kelas 'W' (63/64) dan mengunci whiteBottom lama sehingga
                 // semua gestur Putih dikirim ke koordinat Hitam bawah.
-                // Konfirmasi R (v1.0.58): deltaB < -40 + deltaR >= -12 berarti
+                // Konfirmasi R (v1.0.59): deltaB < -40 + deltaR >= 0 berarti
                 // kanal B ditekan highlight kuning/merah pada bidak PUTIH,
-                // bukan bidak hitam → jangan salah kelas 'B'.
+                // bukan bidak hitam → jangan salah kelas 'B'. Bidak hitam
+                // sangat gelap (deltaB < -90, mis. raja e8 di skak Bb5+ dengan
+                // B=-120/R=-3) tetap 'B' walau highlight merah menaikkan R.
                 boolean darkPiece = delta < -40
-                        && (r == null || deltaR < DARK_R_CONFIRM);
+                        && (r == null || deltaR < DARK_R_CONFIRM
+                            || delta < DARK_B_OVERRIDE);
                 m.occ[sq] = darkPiece ? 'B' : (edgeMean > 20 ? 'W' : '.');
             }
         }

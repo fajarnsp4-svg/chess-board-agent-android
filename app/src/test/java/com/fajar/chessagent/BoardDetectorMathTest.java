@@ -217,7 +217,47 @@ public class BoardDetectorMathTest {
         BoardDetector.OccMetrics m = BoardDetector.occFromBlue(b, r, lap);
         assertEquals(-50.0, m.bg[0], 0.01);
         assertEquals(-16.0, m.red[0], 0.01);
-        assertEquals('B', m.occ[0]);  // -18 salah '.', -12 benar 'B'
+        assertEquals('B', m.occ[0]);  // -18 salah '.', -12 / 0 benar 'B'
         assertEquals('W', m.occ[1]);
+    }
+
+    @Test public void occFromBlueDarkRZeroAndDeepBKeepBlackKingUnderCheckHighlight() {
+        // Regresi v1.0.58 (DARK_R_CONFIRM = -12): 2026-12-29 01:38:31 Putih
+        // main f1b5 (Bb5+); Checkmate menyorot raja Hitam e8 merah →
+        // deltaB=-120, deltaR=-3, edge=42. Aturan -12 salah kelas 'W'
+        // (61/64 e8:W/B, b5:W/., f1:./W → opponent_move f1b5 tak pernah
+        // dikirim, Mi17 diam sampai kalah timeout). v1.0.59: R < 0 atau
+        // B < -90 → 'B', sedangkan bidak putih highlight hangat (B=-80,R=+40)
+        // tetap bukan 'B'.
+        int CELL = BoardDetector.CELL, GRID = BoardDetector.GRID;
+        float[] b = new float[GRID * GRID];
+        float[] r = new float[GRID * GRID];
+        float[] lap = new float[GRID * GRID];
+        for (int y = 0; y < GRID; y++) {
+            for (int x = 0; x < GRID; x++) {
+                int i = y * GRID + x;
+                int lx = x % CELL, ly = y % CELL;
+                boolean inner = lx >= 8 && lx < CELL - 8 && ly >= 8 && ly < CELL - 8;
+                b[i] = 180f; r[i] = 180f;
+                if (inner) {
+                    int sq = (y / CELL) * 8 + (x / CELL);
+                    if (sq == 0) {           // a8: raja Hitam di skak (B=-120, R=-3, E=42)
+                        b[i] = 60f; r[i] = 177f; lap[i] = 94.5f;
+                    } else if (sq == 1) {    // b8: bidak putih highlight hangat (B=-80, R=+40, E=45)
+                        b[i] = 100f; r[i] = 220f;
+                        lap[i] = ((lx + ly) % 2 == 0) ? 101.25f : -101.25f;
+                    } else if (sq == 2) {    // c8: bidak hitam highlight merah sangat kuat (R=+50)
+                        b[i] = 60f; r[i] = 230f; lap[i] = 94.5f;
+                    }
+                }
+            }
+        }
+        BoardDetector.OccMetrics m = BoardDetector.occFromBlue(b, r, lap);
+        assertEquals(-120.0, m.bg[0], 0.01);
+        assertEquals(-3.0, m.red[0], 0.01);
+        assertEquals(42.0, m.dark[0], 0.01);
+        assertEquals('B', m.occ[0]);  // -12 salah 'W', R<0 benar 'B'
+        assertEquals('W', m.occ[1]);
+        assertEquals('B', m.occ[2]);  // override B<-90 menang atas R>=0
     }
 }
