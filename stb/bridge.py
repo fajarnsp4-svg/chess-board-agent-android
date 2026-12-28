@@ -247,6 +247,28 @@ def fen_matches(fen, obs):
     return n, board_occ.diff(fen, obs)
 
 
+def obs_aligned(fen, obs, view_side=None):
+    """Selaraskan frame mentah ke konvensi FEN (a8..h1).
+
+    iQOO dengan Putih bawah memutar papan 180° terhadap FEN; memakai obs
+    mentah terhadap FEN menghasilkan 32/64 pada posisi awal dan mengunci
+    resync selamanya (kasus 02:11:03). Terima orientasi yang benar-benar
+    membuktikan 64/64; bila belum, skor tertinggi (tie → view_side).
+    """
+    if obs is None:
+        return None
+    n0, _ = fen_matches(fen, obs)
+    if n0 == 64:
+        return obs
+    rev = obs[::-1]
+    n1, _ = fen_matches(fen, rev)
+    if n1 == 64:
+        return rev
+    if n1 > n0 or (n1 == n0 and view_side == "w"):
+        return rev
+    return obs
+
+
 def highlight_bad_compatible(bad):
     """Petak beda hanya acceptable bila bisa dijelaskan highlight, bukan bidak lain.
 
@@ -551,7 +573,7 @@ class Bridge:
         # itu menelusuri seluruh fen_history × 2 orientasi → ribuan board).
         with self.lock:
             vs = self.state.get("viewSide")
-        obs_eff = obs[::-1] if vs == "w" else obs
+        obs_eff = obs_aligned(expected, obs, vs)
         n, bad = fen_matches(expected, obs_eff)
         confirmed = n == 64 or (n == 63 and single_color_flip(bad))
         got_place = expected.split()[0]
@@ -660,20 +682,24 @@ class Bridge:
         # oleh frame fisik: itu mengunci kedua sisi dalam mismatch yang sama
         # (terbukti 03:43–03:52: FEN basi move-20 di-resync tiap ~3 dtk sementara
         # papan fisik sudah h8d8,h5f6 → agent reconnect & tak pernah mendeteksi).
-        obs = fresh_occupancy(self)
+        obs_raw = fresh_occupancy(self)
         # Sebelum menahan resync karena FEN state basi, coba buktikan posisi
         # fisik terbaru dari frame yang sama. Tanpa ini, satu frame corrupt
         # sesaat (mis. a7:W/B) menolak opponent_move → agen berhenti lapor
         # mismatch → bridge mengunci state basi di "resync ditahan" walau frame
         # berikutnya membuktikan 1 langkah legal unik (kasus 20:24 d2d3).
-        if obs is not None:
-            adopted = self.authoritative_fen(None, "resync-gate", obs=obs)
+        if obs_raw is not None:
+            adopted = self.authoritative_fen(None, "resync-gate", obs=obs_raw)
             if adopted:
                 fen = adopted
                 with self.lock:
                     self.state["fen"] = adopted
                     self._save_state()
                     side = self.state.get("side")
+        # Selaraskan orientasi Putih-bawah sebelum mengecek bukti 64/64:
+        # tanpa ini resync selalu ditahan 32/64 walau papan fisik 64/64.
+        obs = obs_aligned(fen, obs_raw, self.state.get("viewSide")) \
+            if obs_raw is not None else None
         if fen and obs is not None:
             n, bad = fen_matches(fen, obs)
             if n != 64:
@@ -1033,7 +1059,10 @@ class Bridge:
             if self.state.get("fen"):
                 obs_h = fresh_occupancy(self)
                 if obs_h is not None:
-                    fen_proven = fen_matches(self.state["fen"], obs_h)[0] == 64
+                    fen_proven = fen_matches(
+                        self.state["fen"],
+                        obs_aligned(self.state["fen"], obs_h, self.state.get("viewSide"))
+                    )[0] == 64
             first_for_sock = (r != "engine" and sock is not self.calibrate_sent_socket
                               and not (is_cal and not stale_quad and not stale_orient
                                        and fen_proven))
@@ -1066,7 +1095,10 @@ class Bridge:
                         obs_replay = fresh_occupancy(self)
                         if (chess.Move.from_uci(uci) in chess.Board(resync_fen).legal_moves
                                 and obs_replay is not None
-                                and fen_matches(resync_fen, obs_replay)[0] == 64):
+                                and fen_matches(
+                                    resync_fen,
+                                    obs_aligned(resync_fen, obs_replay, self.state.get("viewSide"))
+                                )[0] == 64):
                             self.replay_sent = True
                             send_text(sock, {"type": "play", "uci": uci})
                             print("[bridge] -> replay play", uci,
@@ -1409,7 +1441,8 @@ class Handler(socketserver.BaseRequestHandler):
                         sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                                      + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
                         return
-                    occ_match, bad = fen_matches(fen, obs)
+                    occ_match, bad = fen_matches(
+                        fen, obs_aligned(fen, obs, b.state.get("viewSide")))
                     # Tidak ada toleransi: 63/64 = satu bidak hantu = ditolak.
                     if occ_match != 64:
                         print("[bridge] FEN DITOLAK: okupansi", occ_match,
