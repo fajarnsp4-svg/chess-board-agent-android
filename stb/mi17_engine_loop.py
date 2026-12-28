@@ -303,7 +303,7 @@ def main():
                               % (webview_side, cur0["fen"]), flush=True)
                     else:
                         res = json.loads(cmd_setup(cl, webview_side,
-                                                   view_side or webview_side))
+                                                   view_side or side))
                         configured_side = side
                         last_opponent = None
                         print("[engine-loop] setup sisi agen=%s -> WebView playerSide=%s (%s)"
@@ -319,7 +319,9 @@ def main():
                             deadline = time.time() + 12
                             while time.time() < deadline:
                                 cur = cmd_state(cl)
-                                auto_uci = cpu_reply_uci(fen, cur["fen"], webview_side)
+                                # Sisi CPU di WebView = `side` (si agen),
+                                # BUKAN `webview_side` (= playerSide / lawan).
+                                auto_uci = cpu_reply_uci(fen, cur["fen"], side)
                                 if (auto_uci
                                         and cur.get("lastRecordedMover") == cur.get("cpuSide")
                                         and cur.get("lastRecordedUci") == auto_uci):
