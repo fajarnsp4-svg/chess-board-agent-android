@@ -49,6 +49,84 @@ def send_masked_text(sock, obj):
 
 PKG = "com.fajar.catur"
 ADB_BIN = os.environ.get("ADB", "/opt/platform-tools/adb")  # v1.0.41, jangan pakai adb sistem 1.0.39
+DIRECT_PORT = 9239
+MI17_MAC = "ba:fc:09:00:7a:8b"  # wlan0 Mi 17, untuk discovery via ARP tanpa ADB
+DIRECT_CANDIDATES = ("100.102.251.34", "192.168.50.218")
+
+
+def direct_urlopen(host, port, path, timeout=5):
+    """Request ke cdp_direct di HP; Host header dipaksa 127.0.0.1 agar
+    pemeriksaan Host dari WebView DevTools selalu lolos.
+    """
+    host = host.split(":")[0]
+    req = urllib.request.Request("http://%s:%d%s" % (host, port, path),
+                                 headers={"Host": "127.0.0.1:%d" % port})
+    return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
+
+
+def discover_direct_host(port=DIRECT_PORT, verbose=False):
+    """Cari Mi 17 yang menjalankan cdp_direct tanpa ADB.
+
+    Urutan: env MI17_CDP_HOST > cache > Tailscale > ARP (MAC wlan0) > IP lama.
+    """
+    def probe(h):
+        try:
+            return direct_urlopen(h, port, "/__ctl/ping", timeout=1.2).strip() == "ok"
+        except Exception:
+            return False
+
+    candidates = []
+    env = os.environ.get("MI17_CDP_HOST", "").strip()
+    if env:
+        candidates.append(env.split(":")[0])
+    try:
+        c = open(os.path.join(os.path.dirname(__file__), ".cdp_direct_host")).read().strip()
+        if c:
+            candidates.append(c.split(":")[0])
+    except Exception:
+        pass
+    candidates += list(DIRECT_CANDIDATES)
+    try:
+        for line in subprocess.check_output(["ip", "neigh"], timeout=3).decode().splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[2] == "lladdr" and parts[3].lower() == MI17_MAC:
+                candidates.append(parts[0])
+    except Exception:
+        pass
+    seen = set()
+    for h in candidates:
+        if h in seen:
+            continue
+        seen.add(h)
+        if probe(h):
+            if verbose:
+                print("[cdp] direct host:", h, flush=True)
+            try:
+                open(os.path.join(os.path.dirname(__file__), ".cdp_direct_host"), "w").write(h + "\n")
+            except Exception:
+                pass
+            return h
+    return None
+
+
+def ctl_fg(direct):
+    try:
+        return direct_urlopen(direct, DIRECT_PORT, "/__ctl/fg", timeout=4).strip()
+    except Exception:
+        return None
+
+
+def ctl_act_count(direct):
+    try:
+        return int(direct_urlopen(direct, DIRECT_PORT, "/__ctl/act_count", timeout=4).strip() or 0)
+    except Exception:
+        return 0
+
+
+def ctl_launch(direct, act=0, force=False):
+    return direct_urlopen(direct, DIRECT_PORT,
+                          "/__ctl/launch?act=%d&force=%d" % (act, 1 if force else 0),
+                          timeout=6).strip()
 
 
 def adb(target, *args, timeout=15):
@@ -110,31 +188,54 @@ def foreground_ok(target):
 
 
 class Cdp:
-    def __init__(self, target, local_port=9233, launch=False):
+    def __init__(self, target, local_port=9233, launch=False, direct=None):
+        """direct = host Mi 17 yang menjalankan cdp_direct (tanpa ADB).
+        Bila None, auto-detect lewat discover_direct_host(); bila tak ada,
+        jatuh ke jalur lama ADB forward.
+        """
         self.target = target
         self.local_port = local_port
-        if launch and foreground_ok(target) is False:
-            # JANGAN `am start -n` (standard): tiap background→foreground
-            # membuat Activity + WebView + Stockfish WASM baru yang berbagi
-            # localStorage 'caturLive' dan saling menimpa → papan membeku.
-            try:
-                n = int(adb(target, "shell",
-                            "dumpsys activity activities | grep -o "
-                            "'ActivityRecord{[0-9]* u0 %s/' | sort -u | wc -l" % PKG
-                            ).strip() or 0)
-            except Exception:
-                n = 0
-            flag = "-f 0x00020000 " if n > 0 else ""
-            adb(target, "shell", "am start %s-n %s/.MainActivity" % (flag, PKG))
-            time.sleep(1.5)
-        fg = foreground_ok(target)
-        if fg is False:
-            print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
-                  file=sys.stderr, flush=True)
-        self.sock_name = find_devtools_socket(target)
-        adb(target, "forward", "tcp:%d" % local_port, "localabstract:" + self.sock_name)
-        pages = json.loads(urllib.request.urlopen(
-            "http://127.0.0.1:%d/json" % local_port, timeout=5).read().decode())
+        if direct is None and os.environ.get("MI17_CDP_DIRECT", "1") != "0":
+            direct = discover_direct_host()
+        self.direct = direct
+        if direct:
+            host, port = direct.split(":")[0], int(direct.split(":")[1]) if ":" in direct else DIRECT_PORT
+            fg = ctl_fg(host)
+            act_n = ctl_act_count(host)
+            if launch and fg != PKG:
+                # JANGAN `am start -n` (standard): tiap background→foreground
+                # membuat Activity + WebView + Stockfish WASM baru yang berbagi
+                # localStorage 'caturLive' dan saling menimpa → papan membeku.
+                ctl_launch(host, act_n)
+                time.sleep(1.5)
+                fg = ctl_fg(host)
+            if fg and fg != PKG:
+                print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
+                      file=sys.stderr, flush=True)
+            pages = json.loads(direct_urlopen(host, port, "/json", timeout=5))
+            connect_host = host
+        else:
+            if launch and foreground_ok(target) is False:
+                try:
+                    act_n = int(adb(target, "shell",
+                                    "dumpsys activity activities | grep -o "
+                                    "'ActivityRecord{[0-9]* u0 %s/' | sort -u | wc -l" % PKG
+                                    ).strip() or 0)
+                except Exception:
+                    act_n = 0
+                flag = "-f 0x00020000 " if act_n > 0 else ""
+                adb(target, "shell", "am start %s-n %s/.MainActivity" % (flag, PKG))
+                time.sleep(1.5)
+            fg = foreground_ok(target)
+            if fg is False:
+                print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
+                      file=sys.stderr, flush=True)
+            self.sock_name = find_devtools_socket(target)
+            adb(target, "forward", "tcp:%d" % local_port, "localabstract:" + self.sock_name)
+            pages = json.loads(urllib.request.urlopen(
+                "http://127.0.0.1:%d/json" % local_port, timeout=5).read().decode())
+            connect_host = "127.0.0.1"
+            port = local_port
         app_pages = [p for p in pages
                      if "appassets.androidplatform.net" in p.get("url", "")]
         if len(app_pages) > 1:
@@ -153,8 +254,9 @@ class Cdp:
         if not page:
             raise RuntimeError("Halaman WebView tak ditemukan di /json")
         url = page["webSocketDebuggerUrl"]
-        path = url.split("127.0.0.1:%d" % local_port, 1)[-1] if "127.0.0.1:%d" % local_port in url else "/devtools/page/" + page["id"]
-        self.sock = socket.create_connection(("127.0.0.1", local_port), timeout=8)
+        path = ("127.0.0.1:%d" % local_port)
+        path = url.split(path, 1)[-1] if path in url else "/devtools/page/" + page["id"]
+        self.sock = socket.create_connection((connect_host, port if direct else local_port), timeout=8)
         key = base64.b64encode(os.urandom(16)).decode()
         req = ("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\n"
                "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
@@ -386,8 +488,9 @@ def cmd_feed(c, uci, timeout=20):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--adb", default="100.102.251.34:45405", help="target ADB Mi 17")
-    ap.add_argument("--port", type=int, default=9233, help="port forward CDP lokal")
+    ap.add_argument("--adb", default="100.102.251.34:45405", help="target ADB Mi 17 (fallback)")
+    ap.add_argument("--direct", default=None, help="host[:port] cdp_direct di Mi 17 (tanpa ADB); 'auto' = cari otomatis")
+    ap.add_argument("--port", type=int, default=9233, help="port forward CDP lokal (mode ADB)")
     ap.add_argument("--launch", action="store_true", help="bawa com.fajar.catur ke foreground bila belum")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("state")
@@ -399,7 +502,12 @@ def main():
         ap.print_help()
         sys.exit(1)
 
-    c = Cdp(args.adb, args.port, args.launch)
+    direct = None
+    if args.direct == "auto":
+        direct = discover_direct_host()
+    elif args.direct:
+        direct = args.direct if ":" in args.direct else args.direct + ":" + str(DIRECT_PORT)
+    c = Cdp(args.adb, args.port, args.launch, direct=direct)
     try:
         if args.cmd == "state":
             print(json.dumps(cmd_state(c)))

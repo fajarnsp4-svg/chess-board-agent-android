@@ -7,7 +7,7 @@
  app catur (com.splendapps.checkmate)  bridge.py (otoritas FEN)              com.fajar.catur
  + com.fajar.chessagent v1.0.56        ├─ board_occ.py (64/64 + legal)       ├─ WebView (assets/index.html)
    ├─ MediaProjection / a11y shot --WS--> ├─ bridge_state.json              │   + Stockfish 19 Full
-   ├─ BoardDetector (kanal B+edge)    <--play / resync / calibrate--+       ├─ CDP :9233
+   ├─ BoardDetector (kanal B+edge)    <--play / resync / calibrate--+       ├─ CDP WS :9239 (cdp_direct, tanpa ADB)
    └─ Accessibility dispatchGesture   <--POST /play (bestmove)------+-- mi17_engine_loop.py
                                                                     └─ mi17_webview_bridge.py
 ```

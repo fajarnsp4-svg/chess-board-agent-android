@@ -19,7 +19,7 @@ docs/
 | --- | --- | --- | --- |
 | **iQOO** | `192.168.50.84`, tanpa ADB, non-root | Baca papan fisik (okupansi 64/64) + eksekusi drag bidak lewat Accessibility | `com.fajar.chessagent` v1.0.56 (`app/src/main/java/com/fajar/chessagent/`) |
 | **STB** | `192.168.50.106:8765` (arm-64, Armbian) | Otoritas FEN/quad/viewSide, bukti transisi legal, recovery desync, orkestrasi | `bridge.py`, `board_occ.py`, `chess-*.service` |
-| **Mi 17** | ADB wireless dinamis (cache `.adb_target`), CDP `:9233` | Menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full) sebagai lawan CPU | `mi17_engine_loop.py`, `mi17_webview_bridge.py` |
+| **Mi 17** | WS CDP langsung `:9239` via `cdp_direct` root (tanpa ADB; fallback ADB) | Menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full) sebagai lawan CPU | `mi17_engine_loop.py`, `mi17_webview_bridge.py`, `cdp_direct.c` |
 
 ## Prinsip yang tidak boleh dilanggar
 
