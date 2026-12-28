@@ -861,7 +861,19 @@ class Bridge:
             stale_orient = (r != "engine" and auth_view in ("w", "b")
                             and obj.get("viewSide") in ("w", "b")
                             and obj.get("viewSide") != auth_view)
-            first_for_sock = (r != "engine" and sock is not self.calibrate_sent_socket)
+            # Koneksi baru TIDAK selalu butuh calibrate: bila agen sudah
+            # terkalibrasi, quad & orientasi otoritatif, dan FEN state
+            # dibuktikan 64/64 oleh frame fisik, kirim resync saja. Calibrate
+            # memicu auto-kalibrasi ~14 dtk di agen → frame basi & langkah
+            # lawan tertinggal (kasus b2b3 22:42:20).
+            fen_proven = False
+            if self.state.get("fen"):
+                obs_h = fresh_occupancy(self)
+                if obs_h is not None:
+                    fen_proven = fen_matches(self.state["fen"], obs_h)[0] == 64
+            first_for_sock = (r != "engine" and sock is not self.calibrate_sent_socket
+                              and not (is_cal and not stale_quad and not stale_orient
+                                       and fen_proven))
             if r != "engine" and (first_for_sock or uncalibrated or stale_quad or stale_orient) \
                     and self.state.get("fen"):
                 send_text(sock, calibrate_msg(
@@ -897,7 +909,37 @@ class Bridge:
             print("[bridge] hello role=", r, "from", sock.getpeername(), flush=True)
         elif typ == "opponent_move":
             uci = obj.get("uci")
+            with self.lock:
+                prev = self.state.get("fen")
             fen = self.authoritative_fen(obj.get("fen"), "opponent_move")
+            # Frame yang masih menampilkan posisi SEBELUM langkah (mis. self-heal baru
+            # saja mereset state ke posisi awal) membuat authoritative_fen
+            # memilih `state (64/64)` dan membuang `uci` lawan. Minta satu
+            # frame baru dan terima HANYA bila frame itu membuktikan prev+uci;
+            # jangan pernah menebak FEN dari uci tanpa bukti fisik.
+            if fen and prev and uci and fen.split()[0] == prev.split()[0]:
+                try:
+                    board = chess.Board(prev)
+                    move = chess.Move.from_uci(uci)
+                    if move in board.legal_moves:
+                        board.push(move)
+                        expected = board.fen().split()[0]
+                    else:
+                        expected = None
+                except ValueError:
+                    expected = None
+                if expected:
+                    obs2 = fresh_occupancy(self, timeout=0.7)
+                    recheck = (self.authoritative_fen(None, "opponent_move:frame-baru",
+                                                      obs=obs2)
+                               if obs2 is not None else None)
+                    if recheck and recheck.split()[0] == expected:
+                        fen = recheck
+                    else:
+                        print("[bridge] lawan", uci,
+                              "DITOLAK (frame belum membuktikan langkah; FEN ditahan)",
+                              flush=True)
+                        return
             if not fen:
                 if self.mismatch_persists(fresh_occupancy(self)):
                     print("[bridge] lawan", uci, "DITOLAK (mismatch menetap); minta resync", flush=True)
