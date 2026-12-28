@@ -9,15 +9,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.app.AlertDialog;
-import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Setup izin, koneksi STB, kalibrasi, dan status agen. */
+/** Setup izin, koneksi STB, dan status agen. Kontrol Start/Stop ada di overlay. */
 public final class MainActivity extends Activity implements AgentController.StatusListener {
     private static final int REQ_CAPTURE = 1001;
     private static final int REQ_OVERLAY = 1002;
@@ -39,22 +37,13 @@ public final class MainActivity extends Activity implements AgentController.Stat
         sideSpinner = findViewById(R.id.sideSpinner);
         overlayCheck = findViewById(R.id.overlayCheck);
         statusText = findViewById(R.id.statusText);
+        overlayCheck.setChecked(true);
 
         stbUrlEdit.setText(AgentSettings.stbUrl(this, "ws://192.168.50.106:8765/ws"));
         sideSpinner.setSelection(AgentSettings.whiteBottom(this) ? 0 : 1);
 
         findViewById(R.id.btnPerm).setOnClickListener(v -> requestPermissions());
         findViewById(R.id.btnCapture).setOnClickListener(v -> requestCapture());
-        findViewById(R.id.btnPickChess).setOnClickListener(v -> pickChessApp());
-        findViewById(R.id.btnCalibrate).setOnClickListener(v -> {
-            if (ScreenCaptureService.lastFrame == null) {
-                Toast.makeText(this, "Aktifkan tangkap layar dulu", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            Toast.makeText(this,
-                    "Buka dulu aplikasi catur (biarkan papan terlihat), lalu tekan tombol mengambang 'Kalibrasi 4 sudut' di pojok kanan atas. "
-                            + "Jangan dari layar ini, karena akan menangkap layar agen.", Toast.LENGTH_LONG).show();
-        });
         findViewById(R.id.btnStop).setOnClickListener(v -> {
             AgentController.stop();
             stopService(new Intent(this, ScreenCaptureService.class));
@@ -65,6 +54,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
+        ensureOverlay();
     }
 
     @Override
@@ -77,6 +67,7 @@ public final class MainActivity extends Activity implements AgentController.Stat
         appendStatus("v" + ver + " | Aksesibilitas: " + (isAccessibilityOn() ? "AKTIF" : "BELUM")
                 + " | Overlay: " + (Settings.canDrawOverlays(this) ? "AKTIF" : "BELUM")
                 + " | Agen: " + (AgentController.isRunning() ? "JALAN" : "MATI"));
+        ensureOverlay();
     }
 
     @Override
@@ -90,6 +81,13 @@ public final class MainActivity extends Activity implements AgentController.Stat
         if (list == null) return false;
         ComponentName cn = new ComponentName(this, AgentAccessibilityService.class);
         return list.contains(cn.flattenToString()) || list.contains(cn.flattenToShortString());
+    }
+
+    /** Overlay Start/Stop selalu tersedia selama izin diberikan, walau agen sedang mati. */
+    private void ensureOverlay() {
+        if (!Settings.canDrawOverlays(this)) return;
+        if (OverlayController.isShown()) return;
+        OverlayController.show(this, AgentController::toggleAgent);
     }
 
     private void requestPermissions() {
@@ -107,40 +105,6 @@ public final class MainActivity extends Activity implements AgentController.Stat
         Toast.makeText(this, "Beri kedua izin lalu tekan tombol 2", Toast.LENGTH_LONG).show();
     }
 
-    /** Pilih app catur yang akan dibuka otomatis sebelum kalibrasi / eksekusi. */
-    private void pickChessApp() {
-        java.util.List<String> pkgs = AgentController.launcherPackages(this);
-        if (pkgs.isEmpty()) {
-            Toast.makeText(this, "Tidak ada app dengan launcher terlihat", Toast.LENGTH_LONG).show();
-            return;
-        }
-        android.content.pm.PackageManager pm = getPackageManager();
-        String[] labels = new String[pkgs.size()];
-        for (int i = 0; i < pkgs.size(); i++) {
-            String label = "";
-            try {
-                android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkgs.get(i), 0);
-                CharSequence l = pm.getApplicationLabel(ai);
-                if (l != null) label = l.toString();
-            } catch (Exception ignored) { }
-            labels[i] = label + " (" + pkgs.get(i) + ")";
-        }
-        String chosen = AgentSettings.chessPackage(this);
-        int sel = pkgs.indexOf(chosen);
-        new AlertDialog.Builder(this)
-                .setTitle("Pilih app catur")
-                .setSingleChoiceItems(labels, Math.max(0, sel), (d, which) -> {
-                    String pkg = pkgs.get(which);
-                    AgentSettings.setChessPackage(this, pkg);
-                    Toast.makeText(this, "App catur dipilih: " + labels[which], Toast.LENGTH_LONG).show();
-                    appendStatus("App catur dipilih: " + pkg);
-                    d.dismiss();
-                    if (AgentController.isRunning()) AgentController.bringChessAppToFront(this);
-                })
-                .setNegativeButton("Batal", null)
-                .show();
-    }
-
     private void requestCapture() {
         if (!isAccessibilityOn()) {
             Toast.makeText(this, "Aksesibilitas belum aktif", Toast.LENGTH_LONG).show();
@@ -150,15 +114,14 @@ public final class MainActivity extends Activity implements AgentController.Stat
             Toast.makeText(this, "Izin overlay belum aktif (matikan centang atau beri izin)", Toast.LENGTH_LONG).show();
             return;
         }
-        // Consent MediaProjection polos (sama seperti implementasi referensi yang berhasil di iQOO).
-        // Bila ditolak, startAgentAndOverlay() tetap jalan dengan fallback Accessibility.takeScreenshot.
+        // Consent MediaProjection polos; agen TIDAK langsung jalan — tunggu tombol Start di overlay.
         try {
             Intent consent = mpm.createScreenCaptureIntent();
             startActivityForResult(consent, REQ_CAPTURE);
         } catch (Throwable t) {
             appendStatus("Consent MediaProjection gagal: " + t.getMessage()
                     + " — memakai fallback Accessibility");
-            startAgentAndOverlay();
+            onCaptureReady();
         }
     }
 
@@ -174,32 +137,16 @@ public final class MainActivity extends Activity implements AgentController.Stat
         } else {
             appendStatus("Consent MediaProjection ditolak — memakai fallback Accessibility.takeScreenshot");
         }
-        startAgentAndOverlay();
+        onCaptureReady();
     }
 
-    private void startAgentAndOverlay() {
-        String url = stbUrlEdit.getText().toString().trim();
-        boolean whiteBottom = sideSpinner.getSelectedItemPosition() == 0;
-        AgentController.start(this, url, whiteBottom);
-        AgentController.bringChessAppToFront(this);
-        if (overlayCheck.isChecked()) {
-            OverlayController.show(this,
-                    () -> {
-                        OverlayController.hide();
-                        Toast.makeText(MainActivity.this,
-                                "Buka app catur sekarang — frame papan diambil 3 detik lagi…",
-                                Toast.LENGTH_LONG).show();
-                        ScreenCaptureService.requestFreshPreview();
-                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                            ScreenCaptureService.frozenFrame = ScreenCaptureService.lastFrame;
-                            ScreenCaptureService.frozenFrameFullW = ScreenCaptureService.lastFrameFullW;
-                            ScreenCaptureService.frozenFrameFullH = ScreenCaptureService.lastFrameFullH;
-                            CalibrationOverlay.show(MainActivity.this);
-                        }, 3000);
-                    },
-                    AgentController::requestAutoCalibrate,
-                    () -> AgentController.stop());
-        }
+    /** Tangkap layar aktif; mulai agen + auto-kalibrasi saat tombol Start di overlay ditekan. */
+    private void onCaptureReady() {
+        AgentSettings.setStbUrl(this, stbUrlEdit.getText().toString().trim());
+        AgentSettings.setWhiteBottom(this, sideSpinner.getSelectedItemPosition() == 0);
+        ensureOverlay();
+        appendStatus("Tangkap layar siap — tekan 'Start agen' di overlay (langsung auto-kalibrasi)");
+        Toast.makeText(this, "Tekan 'Start agen' di overlay", Toast.LENGTH_LONG).show();
     }
 
     @Override

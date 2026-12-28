@@ -35,7 +35,7 @@ public final class ScreenCaptureService extends Service {
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_DATA = "data";
 
-    /** Frame terakhir (downscale untuk kalibrasi), diakses dari CalibrationActivity. */
+    /** Frame terakhir (downscale untuk auto-kalibrasi & preview). */
     public static volatile Bitmap lastFrame = null;
     /** Frame beku untuk kalibrasi (diambil saat tombol kalibrasi ditekan, agar tidak tertimpa frame layar agen). */
     public static volatile Bitmap frozenFrame = null;

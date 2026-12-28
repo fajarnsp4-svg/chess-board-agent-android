@@ -11,26 +11,25 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 
-/** Tombol mengambang kecil (SYSTEM_ALERT_WINDOW) agar bisa kalibrasi/stop tanpa menutup app catur. */
+/** Tombol mengambang Start/Stop (SYSTEM_ALERT_WINDOW): auto-kalibrasi sudah
+ *  sepaket dengan Start, sehingga cukup satu tombol. Overlay TIDAK pernah
+ *  hilang saat di-stop agar tetap bisa dikontrol kembali. */
 public final class OverlayController {
     private static View view;
     private static Context appCtx;
-    private static Runnable onCalibrateStored;
-    private static Runnable onAutoStored;
-    private static Runnable onStopStored;
+    private static java.util.function.Consumer<Context> onToggleStored;
+    private static Button toggleBtn;
 
     private OverlayController() {}
 
-    public static boolean show(Context ctx, Runnable onCalibrate, Runnable onAuto, Runnable onStop) {
+    public static boolean show(Context ctx, java.util.function.Consumer<Context> onToggle) {
         appCtx = ctx.getApplicationContext();
-        onCalibrateStored = onCalibrate;
-        onAutoStored = onAuto;
-        onStopStored = onStop;
+        onToggleStored = onToggle;
         return showInternal();
     }
 
     public static void showStored() {
-        if (appCtx == null || onCalibrateStored == null) return;
+        if (appCtx == null || onToggleStored == null) return;
         showInternal();
     }
 
@@ -45,26 +44,12 @@ public final class OverlayController {
         box.setBackgroundColor(Color.argb(210, 20, 23, 28));
         box.setPadding(10, 10, 10, 10);
 
-        Button auto = new Button(ctx);
-        auto.setText("Auto-kalibrasi");
-        auto.setTextColor(Color.WHITE);
-        auto.setBackgroundColor(Color.rgb(40, 130, 90));
-        auto.setOnClickListener(v -> { if (onAutoStored != null) onAutoStored.run(); });
-        box.addView(auto);
-
-        Button cal = new Button(ctx);
-        cal.setText("Kalibrasi 4 sudut");
-        cal.setTextColor(Color.WHITE);
-        cal.setBackgroundColor(Color.rgb(45, 95, 160));
-        cal.setOnClickListener(v -> { if (onCalibrateStored != null) onCalibrateStored.run(); });
-        box.addView(cal);
-
-        Button stop = new Button(ctx);
-        stop.setText("Stop agen");
-        stop.setTextColor(Color.WHITE);
-        stop.setBackgroundColor(Color.rgb(150, 55, 55));
-        stop.setOnClickListener(v -> { if (onStopStored != null) onStopStored.run(); });
-        box.addView(stop);
+        toggleBtn = new Button(ctx);
+        toggleBtn.setOnClickListener(v -> {
+            if (onToggleStored != null) onToggleStored.accept(ctx);
+        });
+        box.addView(toggleBtn);
+        refresh();
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -80,8 +65,19 @@ public final class OverlayController {
             view = box;
             return true;
         } catch (Throwable t) {
+            toggleBtn = null;
             return false;
         }
+    }
+
+    /** Perbarui label tombol Start/Stop mengikuti status agen (tanpa hide/show overlay). */
+    public static void refresh() {
+        Button b = toggleBtn;
+        if (b == null) return;
+        boolean running = AgentController.isRunning();
+        b.setText(running ? "Stop agen" : "Start agen");
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.rgb(running ? 150 : 45, running ? 55 : 95, running ? 55 : 160));
     }
 
     public static void hide() {
@@ -91,6 +87,7 @@ public final class OverlayController {
             wm.removeView(view);
         } catch (Throwable ignored) { }
         view = null;
+        toggleBtn = null;
     }
 
     public static boolean isShown() { return view != null; }

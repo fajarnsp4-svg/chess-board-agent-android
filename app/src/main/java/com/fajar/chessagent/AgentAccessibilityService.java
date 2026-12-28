@@ -17,6 +17,8 @@ public final class AgentAccessibilityService extends AccessibilityService {
     private static volatile Handler shotHandler;
     private static volatile long lastFailLog = 0;
     private static volatile long lastStaleLog = 0;
+    /** Paket window terakhir yang aktif; dipakai mempelajari app catur otomatis. */
+    private static volatile String lastForegroundPkg = "";
     private static volatile boolean shotInFlight = false;
     private static volatile long shotInFlightSince = 0;
     private static final Runnable shotTask = new Runnable() {
@@ -135,8 +137,14 @@ public final class AgentAccessibilityService extends AccessibilityService {
         startCaptureLoop();
     }
 
+    public static String lastForegroundPackage() { return lastForegroundPkg; }
+
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent event) { }
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        CharSequence pkg = event.getPackageName();
+        if (pkg != null && pkg.length() > 0) lastForegroundPkg = pkg.toString();
+    }
 
     @Override
     public void onInterrupt() { }

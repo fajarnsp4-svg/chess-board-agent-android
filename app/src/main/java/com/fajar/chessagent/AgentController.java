@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.52";
+    public static final String APP_VERSION = "1.0.53";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -204,6 +204,23 @@ public final class AgentController {
         AgentAccessibilityService.startCaptureLoop();
         status("Agen starting → " + url);
         instance.connect();
+        OverlayController.refresh();
+    }
+
+    /** Start dari overlay + langsung auto-kalibrasi, tanpa setelan ulang. */
+    public static void startAgent(Context ctx) {
+        if (ctx == null) return;
+        start(ctx.getApplicationContext(),
+                AgentSettings.stbUrl(ctx, "ws://192.168.50.106:8765/ws"),
+                AgentSettings.whiteBottom(ctx));
+        OverlayController.showStored();
+        requestAutoCalibrate();
+    }
+
+    /** Tombol toggle Start/Stop di overlay: overlay tetap tampil setelah stop. */
+    public static void toggleAgent(Context ctx) {
+        if (isRunning()) stop();
+        else startAgent(ctx);
     }
 
     public static synchronized void stop() {
@@ -213,11 +230,12 @@ public final class AgentController {
         c.reconnectHandler.removeCallbacksAndMessages(null);
         if (c.ws != null) c.ws.close(1000, "stop");
         c.ws = null;
-        OverlayController.hide();
         AgentAccessibilityService.stopCaptureLoop();
         ScreenCaptureService.resetCaptureSource();
         instance = null;
         status("Agen dihentikan");
+        // Overlay sengaja TIDAK di-hide agar Start/Stop tetap bisa dikontrol.
+        OverlayController.refresh();
     }
 
     public static boolean isRunning() {
@@ -230,63 +248,22 @@ public final class AgentController {
         if (c != null && c.running) c.processFrame(rgba, w, h);
     }
 
-    /** Kalibrasi manual dari 4 sudut + FEN: bukti eksak 64/64 pada satu orientasi. */
-    public static synchronized boolean calibrate(Context ctx, Mat frame, int w, int h, String fen) {
-        AgentController c = instance;
-        if (c == null) return false;
-        float[] screen = AgentSettings.screenCorners(ctx);
-        if (screen == null || screen.length != 8) return false;
-        try {
-            Mat canon = canonicalMat(frame, w, h);
-            if (canon == null) return false;
-            try {
-                int cw = canon.width(), ch = canon.height();
-                float[] quad = screen;
-                int storedW = AgentSettings.captureWidth(ctx), storedH = AgentSettings.captureHeight(ctx);
-                if (storedW > 0 && storedH > 0 && (storedW != cw || storedH != ch)) {
-                    quad = new float[8];
-                    for (int i = 0; i < 8; i += 2) {
-                        quad[i] = screen[i] * cw / storedW;
-                        quad[i + 1] = screen[i + 1] * ch / storedH;
-                    }
-                }
-                ChessRules ref = ChessRules.fromFen(fen);
-                char[] occW = BoardDetector.occupancy(canon, AgentSettings.logicalCorners(quad, true));
-                char[] occB = BoardDetector.occupancy(canon, AgentSettings.logicalCorners(quad, false));
-                int scoreW = BoardDetector.occupancyMatch(occW, ref);
-                int scoreB = BoardDetector.occupancyMatch(occB, ref);
-                boolean whiteBottom = scoreW > scoreB;
-                int match = Math.max(scoreW, scoreB);
-                if (match != 64) {
-                    status("Kalibrasi ditolak: okupansi papan vs FEN " + match
-                            + "/64 (dibutuhkan eksak 64/64)");
-                    return false;
-                }
-                char[] occ = whiteBottom ? occW : occB;
-                float[] logical = AgentSettings.logicalCorners(quad, whiteBottom);
-                BoardDetector.Signature sig = BoardDetector.frameSignature(canon, logical);
-                AgentSettings.setScreenCorners(ctx, quad, cw, ch);
-                AgentSettings.setWhiteBottom(ctx, whiteBottom);
-                synchronized (c.lock) {
-                    c.whiteBottom = whiteBottom;
-                    c.lastOcc = occ;
-                    c.lastSig = sig;
-                    c.stableCandidate = null;
-                    c.stableCount = 0;
-                    c.motionStable = 0;
-                    c.state = ref;
-                    c.awaitingBoard = false;
-                }
-                c.sendHello();
-                status("Kalibrasi OK (okupansi 64/64, "
-                        + (whiteBottom ? "Putih bawah" : "Hitam bawah") + ", " + fen + ")");
-                return true;
-            } finally {
-                if (canon != frame) canon.release();
-            }
-        } catch (Throwable t) {
-            status("Kalibrasi gagal: " + t.getMessage());
-            return false;
+    /**
+     * Pelajari paket app catur OTOMATIS dari frame yang benar-benar memuat papan
+     * (okupansi >= 60/64) + window foreground dari aksesibilitas. Menggantikan
+     * menu "Pilih app catur": MediaProjection "pilih target" hanya menentukan
+     * sumber frame, sedangkan gestur aksesibilitas tetap butuh app catur di
+     * foreground, jadi paketnya tetap harus diketahui tanpa pilih manual.
+     */
+    private static void learnChessPackage(Context ctx, int match) {
+        if (match < 60) return;
+        String fg = AgentAccessibilityService.lastForegroundPackage();
+        if (fg.isEmpty() || fg.equals(ctx.getPackageName())
+                || fg.startsWith("com.android.") || fg.equals("android")
+                || fg.contains("systemui") || fg.contains("inputmethod")) return;
+        if (!fg.equals(AgentSettings.chessPackage(ctx))) {
+            AgentSettings.setChessPackage(ctx, fg);
+            status("App catur terdeteksi otomatis: " + fg);
         }
     }
 
@@ -315,6 +292,14 @@ public final class AgentController {
         String chosen = AgentSettings.chessPackage(ctx);
         if (chosen != null && !chosen.isEmpty() && pm.getLaunchIntentForPackage(chosen) != null) {
             return chosen;
+        }
+        // Belum ada paket terpelajari: coba window foreground terakhir dari aksesibilitas.
+        String fg = AgentAccessibilityService.lastForegroundPackage();
+        if (fg != null && !fg.isEmpty() && !fg.equals(ctx.getPackageName())
+                && pm.getLaunchIntentForPackage(fg) != null) {
+            AgentSettings.setChessPackage(ctx, fg);
+            status("App catur terdeteksi dari window aktif: " + fg);
+            return fg;
         }
         java.util.List<String> pkgs = launcherPackages(ctx);
         status("Paket launcher terlihat: " + pkgs.size()
@@ -347,6 +332,7 @@ public final class AgentController {
 
     /** Buka app catur otomatis, tunggu tampil, lalu auto-kalibrasi dari frame segar. */
     public static void requestAutoCalibrate() {
+        if (!isRunning()) { status("Agen belum jalan — tekan 'Start agen'"); return; }
         AgentController c = instance;
         if (c == null) { status("Agen belum jalan"); return; }
         if (c.autoCalBusy) return;
@@ -1151,6 +1137,7 @@ public final class AgentController {
             // Arbiter okupansi penuh 64 petak: cocokkan langsung dengan state otoritatif.
             int match = BoardDetector.occupancyMatch(occ, state);
             if (match == 64) {
+                learnChessPackage(app, match);
                 // Papan sinkron; serap highlight/overlay ke baseline.
                 // Heartbeat get_fen menjaga sinkronisasi bila ada langkah terlewat.
                 if (System.currentTimeMillis() - lastFenCheckAt > 45000) {

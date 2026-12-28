@@ -46,13 +46,6 @@
             android:layout_height="wrap_content"
             android:entries="@array/side_options" />
 
-        <Button
-            android:id="@+id/btnPickChess"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Pilih app catur (untuk dibuka otomatis)" />
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -80,14 +73,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="2. Aktifkan tangkap layar &amp; mulai" />
-
-        <Button
-            android:id="@+id/btnCalibrate"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="3. Kalibrasi 4 sudut papan" />
+            android:text="2. Aktifkan tangkap layar" />
 
         <Button
             android:id="@+id/btnStop"
