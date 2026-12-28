@@ -14,10 +14,10 @@
 
 | Log | Isi penting |
 | --- | --- |
-| `bridge.log` | `hello: FEN otoritatif`, `-> resync`, `-> calibrate`, `lawan: <uci> conf 1.00`, `played <uci>`, `-> play`, `DITOLAK (frame transien)`, `resync ditahan`, `status ... phone_t=<ms HP>` |
-| `engine_loop.log` | `agen iQOO terhubung/putus; loop tidur`, `sinkron FEN`, `CPU (giliran agen) -> play`, `Stockfish belum selesai dalam 90 dtk`, `game over`, `STOP: gestur ... gagal 3 kali` |
+| `bridge.log` | `hello: FEN otoritatif`, `hello: FEN 1-ply ... ditahan`, `-> resync`, `-> calibrate`, `lawan: <uci> conf 1.00`, `opponent_move <uci> diterima dari klaim agen 64/64`, `lawan <uci> DITOLAK`, `played <uci>`, `-> play`, `resync ditahan`, `status ... phone_t=<ms HP>` |
+| `engine_loop.log` | `agen iQOO terhubung/putus; loop tidur`, `setup sisi agen=...`, `WebView sudah sesuai playerSide=...`, `sinkron FEN`, `CPU (giliran agen) -> play`, `bestmove ... tak sah`, `HOLD dari bridge`, `STOP: gestur ... gagal 3 kali` |
 | `journalctl -u chess-*.service` | start/restart systemd; `engine_loop.log` mencatat `mode=direct WS <host>` |
-| `dumpsys window \\| grep mCurrentFocus` | harus `com.fajar.catur/...MainActivity` saat partai (bukan `ai.opencode.mobilecode`) |
+| `su -c 'sh /data/adb/modules/mi17_cdp_direct/ctl.sh status'` | `running:1`, `clients:1`, `devtools:webview_devtools_remote_<pid>`, `fg` harus `com.fajar.catur` saat partai (bukan `ai.opencode.mobilecode`); `autostart` = toggle auto-start modul |
 
 `phone_t` pada `status` adalah epoch ms dari HP iQOO — berguna mengukur jeda nyata di sisi agen (bukan jam STB).
 
@@ -35,7 +35,9 @@
 | Pion lawan 2 kotak di iQOO tapi 1 kotak di Mi 17 (`e4:W/., e3:./W` 60–62/64, `0 kandidat FEN`) | Frame mid-animasi double-push terbaca di petak tengah (`e2e3`), lalu menghasilkan 2 kandidat turn (`b` vs `w`) → deadlock | HOLD ambiguitas + `resync-gate` self-heal + reconnect `hello` memulihkan posisi fisik. Gerbang 2-frame pion di STB **sudah dicabut (20:29)** karena memperlambat semua langkah pion ~30–44 dtk; perbaikan akar ada di agen iQOO (2 frame stabil sebelum `opponent_move`) |
 | Langkah lawan (pion/ratu/gajah) mandek ~44 dtk, log `0 kandidat FEN` dengan `a7:W/B` | Satu petak warna bidak terbalik pada frame overlay → `claimed 63/64` ditolak, agen diam sampai watchdog | **sudah diperbaiki (20:33)**: `single_color_flip()` menerima 1 warna-flip pada klaim agen bila 63 petak lain cocok 100%; `resync-gate` memulihkan state bila agen sudah diam |
 | `clients:0`, `agent:false` | Agen iQOO Stop / WS putus | Normal: engine loop tidur; tekan Start agen (atau cek `WS putus` + jaringan) |
-| `cdp_direct` / WS Mi 17 mati | Modul `mi17_cdp_direct` di HP dimatikan atau IP berubah | Buka WebUI modul **Mi 17 CDP Direct Bridge** (atau tombol Action) → **Start**; alternatif `su -c 'sh /data/adb/modules/mi17_cdp_direct/ctl.sh start'`. Cek `curl -s -H 'Host: 127.0.0.1:9239' http://192.168.50.218:9239/__ctl/ping`, lalu `systemctl restart chess-engine.service`. Discovery otomatis lewat `MI17_CDP_HOST` → cache `.cdp_direct_host` → Tailscale → ARP MAC `ba:fc:09:00:7a:8b`. **Tidak ada fallback ADB** |
+| `cdp_direct` / WS Mi 17 mati | Modul `mi17_cdp_direct` di HP dimatikan, `autostart=0`, atau IP berubah | Buka WebUI modul **Mi 17 CDP Direct Bridge** (atau tombol Action) → **Start** / aktifkan **Auto-start**; alternatif `su -c 'sh /data/adb/modules/mi17_cdp_direct/ctl.sh start'` (atau `autostart-on`). Cek `curl -s -H 'Host: 127.0.0.1:9239' http://192.168.50.218:9239/__ctl/ping`, lalu `systemctl restart chess-engine.service`. Discovery otomatis lewat `MI17_CDP_HOST` → cache `.cdp_direct_host` → Tailscale `100.102.251.34` → LAN `192.168.50.218` → ARP MAC `ba:fc:09:00:7a:8b`. **Tidak ada fallback ADB**; daemon/WebUI tanpa log |
+| Setup awal Mi 17 berantakan / bestmove lama ter-post (`bestmove ... tak sah`, `replay play` usang) | WebView masih memegang FEN partai sebelumnya dengan `playerSide` sama, atau replay `hello` tanpa batas umur | **sudah diperbaiki (22:40)**: `cmd_setup` dilewati hanya bila FEN WebView sama / tepat 1 langkah CPU di depan; replay `hello` dibatasi `<20 dtk`; delay 12 dtk hanya saat agen Putih |
+| Langkah lawan pertama/awal hilang (`lawan: <uci>` tapi FEN tak berubah, atau `lawan <uci> DITOLAK`) | iQOO reconnect → auto-kalibrasi ~14 dtk membuat `last_frame.jpg` STB tertinggal 1 frame; `authoritative_fen` memilih `state (64/64)` pralangkah; atau `hello` mendorong FEN 1-ply sisa partai lama | **sudah diperbaiki (22:55)**: `opponent_move` menerima klaim agen deterministik 64/64 yang tepat = `prev + uci` legal; `hello` menahan FEN 1-ply basi saat `claimed` & `state` sepakat; `calibrate` dilewati bila agen sudah terkalibrasi & FEN terbukti 64/64 |
 | Bridge/engine mati mendadak | Proses ikut mati bersama shell peluncur (dulu) | **sudah diperbaiki**: systemd `Restart=always` aktif saat boot & saat iQOO Start |
 | False-negative drag → tap-ulang / gestur 3x gagal | Race `cmd_set_fen()`→`restoreLive()` `setTimeout(cpuMove, 300)` & replay ganda | **v1.0.52**: `gameToken++`, `sfCancel`, `cpu_reply_uci`, backoff, replay sekali per posisi |
 
@@ -47,6 +49,8 @@
 - **v1.0.55** — Overlay bisa ditutup (`×`); recovery highlight-tolerant; `foreground_ok` via `mCurrentFocus`; `moveHistory` dari `fullmove_number` (di STB kemudian dikoreksi ke `__fenPly`).
 - **systemd + STB (commit `7f6cc61`, `3e72bb6`)** — Auto-start bridge/engine + gate `agent`; akar false remis 3x; `--windowingMode 1` fullscreen.
 - **v1.0.56 (commit `89f0ff5`)** — Watchdog `takeScreenshot` independen + `awaitingBoard` 12 dtk; dokumentasi terpusat `docs/`.
+- **Jalur final WS CDP langsung (commit `c680d46`, `89c048d`, `eb79a04`)** — modul KSU `mi17_cdp_direct` `:9239` → `@webview_devtools_remote_<pid>`, penghapusan total ADB/`adb-auto`/`adb forward` dari jalur catur, penghapusan log daemon & panel log WebUI.
+- **Setup & sinkron final 2026-12-28 (commit `c6dfd67`, `9bf4f27`, `2a4fbb4`, `9f7e1f3`)** — delay 12 dtk hanya agen Putih; setup Mi 17 dilewati hanya bila FEN cocok / 1 langkah CPU; replay bestmove `<20 dtk`; `calibrate` tidak dipaksa pada koneksi baru yang sudah otoritatif; klaim agen 64/64 = `prev + uci` diterima saat frame STB basi; `hello` menahan FEN 1-ply basi.
 
 ## Verifikasi cepat setelah perubahan
 
@@ -54,5 +58,5 @@
 systemctl --no-pager is-active chess-bridge.service chess-engine.service
 curl -s http://127.0.0.1:8765/state
 cd /root/opencode/chess-agent && python3 -m py_compile bridge.py mi17_webview_bridge.py mi17_engine_loop.py
-cd /tmp/opencode/chess-board-agent-android && python3 -m py_compile stb/*.py && git status --short
+cd /root/tmp/opencode/chess-board-agent-android && python3 -m py_compile stb/*.py && git status --short
 ```

@@ -6,8 +6,9 @@ Jika sesi chat baru dibuka untuk mengembangkan sistem ini, mulai dengan membaca 
 
 | Keterangan | STB (aktif) | Repo GitHub |
 | --- | --- | --- |
-| Folder dokumen terpusat | `/root/opencode/chess-agent/docs/` | `/tmp/opencode/chess-board-agent-android/stb/docs/` |
+| Folder dokumen terpusat | `/root/opencode/chess-agent/docs/` | `/root/tmp/opencode/chess-board-agent-android/stb/docs/` |
 | Kode STB aktif | `/root/opencode/chess-agent/*.py` | `stb/*.py` (salinan sinkron) |
+| Modul KSU Mi 17 | `/root/opencode/chess-agent/cdp_direct.c`, `module/`; deploy `/data/adb/modules/mi17_cdp_direct/` | `stb/cdp_direct.c`, `stb/module/` |
 | Unit systemd aktif | `/etc/systemd/system/chess-{bridge,engine}.service` | `stb/chess-{bridge,engine}.service` |
 | Sumber APK agen iQOO | — | `app/src/main/java/com/fajar/chessagent/` |
 | Aset WebView Mi 17 | `/tmp/opencode/chess-agent/mi17_index.html`, `mi17_engine.js`, `/tmp/opencode/stockfish_apk.js` | sumber di repo `chess-vs-cpu-android` |
@@ -15,7 +16,7 @@ Jika sesi chat baru dibuka untuk mengembangkan sistem ini, mulai dengan membaca 
 
 Padanan path PC-only: `C:\Users\Administrator\AppData\Local\Temp\opencode\` → `/root/opencode/`.
 
-Repo: `fajarnsp4-svg/chess-board-agent-android`, branch `master`. Akun GitHub rutin `fajarnsp4-svg` (delegasi penuh; jangan cetak token). Perangkat lain: Mi 17 target utama; TV Samsung `192.168.50.138` via `/usr/local/bin/tvplay`.
+Repo: `fajarnsp4-svg/chess-board-agent-android`, branch `master` (baseline `9f7e1f3`). Akun GitHub rutin `fajarnsp4-svg` (delegasi penuh; jangan cetak token). Perangkat lain: Mi 17 target utama (`192.168.50.218`); TV Samsung `192.168.50.138` via `/usr/local/bin/tvplay`.
 
 ## Alur perubahan & rilis APK
 
@@ -32,9 +33,9 @@ Repo: `fajarnsp4-svg/chess-board-agent-android`, branch `master`. Akun GitHub ru
 - **Bukti catur = okupansi 64/64 deterministik**, bukan `readimg`/OCR/`uiautomator dump`. Untuk gambar biasa (screenshot/foto) di STB wajib `readimg` sesuai AGENTS.md global, tapi **jangan** dipakai untuk memverifikasi papan catur.
 - **iQOO tanpa ADB**: segala diagnosa iQOO harus lewat analisis statis kode + `status`/`phone_t` yang dikirim ke `bridge.log`, bukan logcat HP. Untuk bug non-deterministik, analisis statis lebih tajam daripada cek live.
 - **Jangan ubah perilaku mikir/ponder Stockfish** (`MAX_THINK_MS=5000`, `MAX_PONDER_MS=10000` / 5000 opening) — keputusan eksplisit user.
-- **Mi 17 = WS CDP langsung, TANPA ADB sama sekali** (modul KernelSU `mi17_cdp_direct`, `cdp_direct` root TCP `:9239` → `@webview_devtools_remote_<pid>`; WebUI start/stop manual + auto-start). Tidak ada `adb-auto` / `adb forward` / `.adb_target` di engine loop. CDP WS tidak terenkripsi → hanya di LAN/Tailscale, jangan expose ke internet.
+- **Mi 17 = WS CDP langsung, TANPA ADB sama sekali** (modul KernelSU `mi17_cdp_direct`, `cdp_direct` root TCP `:9239` → `@webview_devtools_remote_<pid>`, **tanpa log daemon / panel log WebUI**; `ctl.sh` + WebUI start/stop manual + toggle auto-start). Tidak ada `adb-auto` / `adb forward` / `.adb_target` di engine loop. CDP WS tidak terenkripsi → hanya di LAN/Tailscale, jangan expose ke internet. Permission modul `root:root`, folder `755`, `module.prop`/`webroot/*` `644`.
 - **Jangan `pkill -f 'python3 -u /root/opencode/chess-agent/bridge.py'`** (pola cocok shell sendiri → exit 143). Pakai `systemctl restart` atau PID.
-- **Sinkronisasi dokumentasi**: setiap kali ada perubahan arsitektur/akar bug, perbarui folder ini lalu salin ke `stb/docs/` di repo (`cp -r docs/ /tmp/opencode/chess-board-agent-android/stb/docs/`), commit & push agar sesi OpenCode lain selalu menemukan dokumentasi yang sama persis.
+- **Sinkronisasi dokumentasi**: setiap kali ada perubahan arsitektur/akar bug, perbarui folder ini lalu salin ke `stb/docs/` di repo (`cp -r docs/ /root/tmp/opencode/chess-board-agent-android/stb/docs/`), commit & push agar sesi OpenCode lain selalu menemukan dokumentasi yang sama persis.
 
 ## Checklist saat menambah fitur/perbaikan
 
@@ -42,7 +43,8 @@ Repo: `fajarnsp4-svg/chess-board-agent-android`, branch `master`. Akun GitHub ru
 - [ ] Apakah frame <64/64 tetap ditolak (tidak ada tebakan langkah)?
 - [ ] Apakah Mi 17 tetap **1 Activity foreground** (`mCurrentFocus=com.fajar.catur`, `--windowingMode 1`)?
 - [ ] Apakah `moveHistory` tetap `[]` dan `__fenPly` hanya dipinjam di `sfPlan()`?
-- [ ] Apakah `agent:false` membuat engine loop tidur tanpa menyentuh ADB/CDP?
+- [ ] Apakah `agent:false` membuat engine loop tidur tanpa menyentuh CDP?
+- [ ] Apakah `hello` menahan FEN 1-ply basi, replay bestmove `<20 dtk`, dan `opponent_move` tidak membuang klaim agen 64/64 = `prev + uci`?
 - [ ] Apakah loop tangkap iQOO punya jalur keluar bila callback mandek (`shotSeq` watchdog) dan `awaitingBoard` ber-watchdog?
 - [ ] Apakah sertifikat APK tetap sama (over-install aman)?
 - [ ] Apakah `docs/*.md` di STB **dan** `stb/docs/*.md` di repo sudah sinkron?

@@ -23,4 +23,4 @@ curl -s http://127.0.0.1:8765/state          # "agent": true saat tombol Start a
 tail -f bridge.log engine_loop.log
 ```
 
-Bridge + engine loop **auto-start lewat systemd** (`Restart=always`, aktif saat boot & saat iQOO Start); engine loop tidur saat `agent:false` agar tidak mengganggu Mi 17. Berkas aktif: `bridge.py`, `board_occ.py`, `mi17_engine_loop.py`, `mi17_webview_bridge.py`, `bridge_state.json`, `last_frame.jpg`, `.adb_target`.
+Bridge + engine loop **auto-start lewat systemd** (`Restart=always`, aktif saat boot & saat iQOO Start); engine loop tidur saat `agent:false` agar tidak mengganggu Mi 17. Mi 17 terhubung lewat **WS CDP langsung** ke modul KernelSU `mi17_cdp_direct` (`:9239`), **tanpa ADB** dan tanpa log daemon. Berkas aktif: `bridge.py`, `board_occ.py`, `board_geom.py`, `mi17_engine_loop.py`, `mi17_webview_bridge.py`, `cdp_direct.c`, `module/`, `bridge_state.json`, `last_frame.jpg`, `.cdp_direct_host`.

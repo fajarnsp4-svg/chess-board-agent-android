@@ -11,7 +11,7 @@ Host: **Armbian STB `arm-64`, `192.168.50.106`**, Python 3 stdlib + `board_occ.p
 
 Keduanya `enabled` (hidup saat boot). `sh -c 'exec … >> log 2>&1'` dipakai karena systemd 237 belum mendukung `StandardOutput=append:`.
 
-**Gate agen:** `GET /state` mengembalikan `"agent": self.arena is not None` (ditambah `"clients": 1/0`). Engine loop hanya menyentuh ADB/CDP Mi 17 saat `agent:true`; saat iQOO Start ditekan (`hello` arena), loop langsung aktif tanpa start manual; saat agen putus, loop tidur agar tidak mengganggu Mi 17.
+**Gate agen:** `GET /state` mengembalikan `"agent": self.arena is not None` (ditambah `"clients": 1/0`). Engine loop hanya menyentuh **CDP WS langsung** ke Mi 17 saat `agent:true`; saat iQOO Start ditekan (`hello` arena), loop langsung aktif tanpa start manual; saat agen putus, loop tidur agar tidak mengganggu Mi 17. Tidak ada `adb-auto` / `adb forward` / `.adb_target`.
 
 ```sh
 systemctl status chess-bridge.service chess-engine.service
@@ -35,7 +35,13 @@ curl -s http://127.0.0.1:8765/state
 - **Catatan gerbang pion 2 frame (20:19–20:29, DICABUT)**: menahan semua langkah pion sampai frame ke-2 terbukti lambat karena agen diam setelah `opponent_move` (frame ke-2 baru tiba ~30–44 dtk kemudian, `e4e5` mandek 40 dtk). Akar double-push mid-animasi (`E2E3` 20:09) harus diselesaikan di agen iQOO (2 frame stabil sebelum `opponent_move`), bukan di bridge.
 - **HOLD ambiguitas turn**: bila okupansi yang sama menghasilkan ≥2 kandidat yang bertentangan (mis. turn `b` dari state yang diracuni `e2e3` vs turn `w` dari `posisi awal + e2e4,g8f6`), bridge tidak menebak dan menandai HOLD setelah >`TOLERANT_HOLD_MAX_S`, menghentikan loop `resync ditahan` selamanya.
 - `request_resync()`: **ditahan** bila FEN state tidak cocok 64/64 dengan frame terakhir (kecuali highlight-tolerant masih dalam batas usia), agar tidak mengunci agen ke FEN basi.
-- `calibrate_msg()` memakai `board_geom.QUAD_N` ternormalisasi (0..1); `calibrate_sent_socket` memastikan `calibrate` dikirim sekali per koneksi WS arena baru; `replay_sent` memastikan `play` di-`hello` dikirim sekali per posisi.
+- `calibrate_msg()` memakai `board_geom.QUAD_N` ternormalisasi (0..1); `calibrate_sent_socket` memastikan `calibrate` tidak banjir, dan **dilewati** bila agen sudah `calibrated=true`, quad & orientasi otoritatif, serta FEN dibuktikan 64/64 (cukup `resync` — menghindari auto-kalibrasi ~14 dtk tiap reconnect yang membuat frame tertinggal). `replay_sent` + `last_play_ts` memastikan `play` di-`hello` dikirim sekali per posisi **dan hanya bila bestmove berusia < 20 dtk** (bestmove partai lama tak terulang di partai baru).
+
+### Penajaman akhir 2026-12-28 (commit `c6dfd67` → `9f7e1f3`)
+
+- **`hello` menahan FEN 1-ply basi**: bila `claimed` dan `state` sepakat (mis. sama-sama posisi awal) namun frame hanya membuktikan tepat 1 langkah legal dari baseline itu (papan sisa partai lama, kasus b2b3 22:45:51), baseline dipertahankan + minta snapshot; FEN basi tidak terdorong ke iQOO/Mi 17.
+- **`opponent_move` menerima klaim agen 64/64 = `prev + uci`**: agen hanya mengirim `opponent_move` setelah okupansi deterministik 64/64. Bila cache `last_frame.jpg` STB tertinggal 1 frame sehingga `authoritative_fen()` mengembalikan `prev`, klaim agen yang cocok placement/giliran/rokade dengan `prev + uci` legal diterima (kasus `b2b3` 22:42:20 & `e2e4` 22:51:21). Bila klaim tidak cocok, tetap minta frame baru dan tolak bila tak terbukti — tidak ada penebakan dari `uci` saja.
+- **Setup Mi 17 (`mi17_engine_loop.py`)**: `cmd_setup` dilewati hanya bila `playerSide` cocok **dan** FEN WebView sama dengan FEN bridge atau tepat 1 langkah CPU di depannya; kalau WebView masih memegang partai lama, langsung reset. Delay 12 dtk pembuka CPU hanya saat agen Putih (`webview_side == "b"`).
 
 ## Klasifier `board_occ.py`
 
@@ -48,13 +54,13 @@ curl -s http://127.0.0.1:8765/state
 ```sh
 python3 -u bridge.py --external          # mode aktif: play dari POST /play / engine loop
 python3 -u bridge.py --sf /path/stockfish --threads 1 --hash 32 --movetime 2000
-python3 -u bridge.py --adb <target> --sf-remote /data/local/tmp/stockfish
+python3 -u bridge.py --adb <target> --sf-remote /data/local/tmp/stockfish   # opsi legacy, TIDAK dipakai jalur aktif
 ```
 
 WS juga menerima `role=engine` (`?role=engine`) untuk bestmove eksternal. Detail endpoint & pesan ada di `arsitektur.md`.
 
 ## Yang perlu diwaspadai saat mengubah bridge
 
-- Jangan memindahkan otoritas FEN ke klaim `hello`/`played` tanpa verifikasi frame 64/64.
+- Jangan memindahkan otoritas FEN ke klaim `hello`/`played` tanpa verifikasi 64/64; pengecualian sempit hanya `opponent_move` yang deterministik 64/64 dari agen **dan** tepat = `prev + uci` legal.
 - Jangan mengisi `moveHistory` WebView Mi 17 dengan state duplikat (lihat `agen-mi17.md`).
 - Jangan mematikan proses dengan `pkill -f 'python3 -u /root/opencode/chess-agent/bridge.py'` — pola itu cocok dengan shell sendiri → exit 143; pakai PID dari `systemctl status` atau `systemctl restart`.

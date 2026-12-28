@@ -23,7 +23,7 @@ docs/
 
 ## Prinsip yang tidak boleh dilanggar
 
-1. **Satu sumber kebenaran = frame fisik iQOO 64/64.** Bridge tidak pernah menebak FEN dari frame 61–63/64 (animasi / highlight skak). Bukti harus berupa okupansi deterministik yang cocok **tepat satu transisi legal**.
+1. **Satu sumber kebenaran = bukti okupansi fisik 64/64.** Bridge tidak pernah menebak FEN dari frame 61–63/64 (animasi / highlight skak). Bukti berupa okupansi deterministik yang cocok **tepat satu transisi legal**, atau klaim `opponent_move` agen yang deterministik 64/64 dan tepat = `prev + uci` legal bila frame STB tertinggal 1 frame; `hello` menahan bukti 1-ply basi saat claimed & state sudah sepakat.
 2. **Bukti catur = okupansi piksel, bukan `readimg`/OCR.** Klasifier memakai kanal B + Laplacian yang identik di APK dan STB (`BoardDetector.occFromBlue` ↔ `board_occ.py`).
 3. **Mi 17 wajib tepat satu instance `com.fajar.catur` foreground.** `MainActivity.onPause()` menghentikan Stockfish & pondering.
 4. **Perilaku mikir/ponder Stockfish tidak diubah** sesuai keputusan user: plafon `MAX_THINK_MS = 5000`, ponder `MAX_PONDER_MS = 10000` (5000 di pembukaan), early-stop adaptif.
@@ -37,8 +37,11 @@ docs/
 | Bridge otoritas FEN | `bridge.py` | `stb/bridge.py` |
 | Klasifier papan | `board_occ.py`, `board_geom.py` | `stb/board_occ.py`, `stb/board_geom.py` |
 | Engine loop Mi 17 | `mi17_engine_loop.py`, `mi17_webview_bridge.py` | `stb/mi17_engine_loop.py`, `stb/mi17_webview_bridge.py` |
+| Modul KSU Mi 17 (WS CDP langsung) | `cdp_direct.c`, `module/`; deploy di `/data/adb/modules/mi17_cdp_direct/` | `stb/cdp_direct.c`, `stb/module/` |
 | Auto-start | `/etc/systemd/system/chess-{bridge,engine}.service` | `stb/chess-{bridge,engine}.service` |
 | Sumber APK agen | — | `app/src/main/java/com/fajar/chessagent/` |
-| State & log | `bridge_state.json`, `last_frame.jpg`, `bridge.log`, `engine_loop.log`, `.adb_target` | (diabaikan git) |
+| State, cache & log | `bridge_state.json`, `last_frame.jpg`, `.cdp_direct_host`, `bridge.log`, `engine_loop.log` | (diabaikan git) |
 
-Repo: `fajarnsp4-svg/chess-board-agent-android` (branch `master`), rilis terbaru **v1.0.56**.
+Jalur Mi 17 **tanpa ADB** (`adb-auto`/`adb forward` tidak dipakai); daemon `cdp_direct` dan WebUI modul **tanpa log** agar ringan.
+
+Repo: `fajarnsp4-svg/chess-board-agent-android` (branch `master`, baseline `9f7e1f3`), rilis APK terbaru **v1.0.56**.
