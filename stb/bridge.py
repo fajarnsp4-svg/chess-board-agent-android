@@ -56,15 +56,11 @@ TOLERANT_HOLD_MAX_S = 6.0
 # = drag gagal berulang, bukan transient animasi.
 DESYNC_RETRY_LIMIT = 2
 DESYNC_WINDOW_S = 30.0
-# Frame animasi pion double-push (e2→e4 / d7→d5) sempat terbaca di petak
-# tengah (e3 / d6), lalu dikonfirmasi 1 ply → FEN 1 kotak diracik sebagai
-# otoritas dan meracuni bridge + WebView Mi 17. Klaim `opponent_move` yang
-# mengandung perpindahan pion WAJIB terbukti pada 2 frame berbeda sebelum
-# diadopsi. Hanya jalur `opponent_move`: `played` (gestur agen + "Papan sesuai
-# 64/64"), `self-heal` & `hello` memakai bukti okupansi fisik langsung —
-# memperlakukannya juga menahan langkah pion agen sendiri (20:21 d7d5 tak
-# pernah ter-commit → state tertinggal 2 ply → g2g3 tampak ambigu).
-PAWN_CONFIRM_WINDOW_S = 12.0
+# Catatan 20:28: gerbang 2-frame untuk pion di sisi STB DICABUT: agen diam
+# setelah mengirim opponent_move, sehingga frame ke-2 baru tiba ~30 dtk
+# kemudian (e4e5 mandek 40 dtk). Deteksi double-push mid-animasi harus
+# diselesaikan di agen iQOO (2 frame stabil sebelum opponent_move), bukan
+# dengan menahan semua langkah pion di bridge.
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
@@ -263,18 +259,16 @@ def highlight_bad_compatible(bad):
     return True
 
 
-def pawn_moved(prev, fen):
-    """True bila perbedaan prev -> fen melibatkan pion (rawan frame animasi)."""
-    if not prev or not fen:
+def single_color_flip(bad):
+    """Tepat satu petak warna bidak terbalik ('W/B' atau 'B/W'), tanpa beda lain."""
+    if len(bad) != 1:
         return False
     try:
-        a, b = chess.Board(prev), chess.Board(fen)
+        _, pair = bad[0].split(":", 1)
+        o, e = pair.split("/", 1)
     except ValueError:
         return False
-    if a.board_fen() == b.board_fen():
-        return False
-    diff = set(a.piece_map().items()) ^ set(b.piece_map().items())
-    return any(p.piece_type == chess.PAWN for _, p in diff)
+    return (o, e) in (("W", "B"), ("B", "W"))
 
 
 def fen_tolerant_ok(fen, obs, max_bad=HIGHLIGHT_MAX_BAD):
@@ -417,10 +411,6 @@ class Bridge:
         self.desync_count = 0
         # Konfirmasi 2 frame untuk kandidat yang mengandung langkah pion,
         # plus HOLD bila kandidat FEN ambigu menetap (turn bertentangan).
-        self.pawn_cand = None
-        self.pawn_frame_mtime = 0.0
-        self.pawn_seen_ts = 0.0
-        self.pawn_wait = False
         self.ambiguous_key = None
         self.ambiguous_since = 0.0
         self.uci = None
@@ -470,10 +460,6 @@ class Bridge:
         self.desync_uci = None
         self.desync_ts = 0.0
         self.desync_count = 0
-        self.pawn_cand = None
-        self.pawn_frame_mtime = 0.0
-        self.pawn_seen_ts = 0.0
-        self.pawn_wait = False
         self.ambiguous_key = None
         self.ambiguous_since = 0.0
 
@@ -555,6 +541,19 @@ class Bridge:
         # (terbukti 03:43–03:52: FEN basi move-20 di-resync tiap ~3 dtk sementara
         # papan fisik sudah h8d8,h5f6 → agent reconnect & tak pernah mendeteksi).
         obs = fresh_occupancy(self)
+        # Sebelum menahan resync karena FEN state basi, coba buktikan posisi
+        # fisik terbaru dari frame yang sama. Tanpa ini, satu frame corrupt
+        # sesaat (mis. a7:W/B) menolak opponent_move → agen berhenti lapor
+        # mismatch → bridge mengunci state basi di "resync ditahan" walau frame
+        # berikutnya membuktikan 1 langkah legal unik (kasus 20:24 d2d3).
+        if obs is not None:
+            adopted = self.authoritative_fen(None, "resync-gate", obs=obs)
+            if adopted:
+                fen = adopted
+                with self.lock:
+                    self.state["fen"] = adopted
+                    self._save_state()
+                    side = self.state.get("side")
         if fen and obs is not None:
             n, bad = fen_matches(fen, obs)
             if n != 64:
@@ -616,6 +615,14 @@ class Bridge:
                 n, bad = fen_matches(base, obs_eff)
                 if n == 64:
                     derived, proof = base, tag + " (64/64)"
+                elif (tag == "claimed" and source in ("opponent_move", "played")
+                      and n == 63 and single_color_flip(bad)):
+                    # Satu petak warna terbalik pada klaim agen (mis. a7:W/B
+                    # berulang 20:21/20:24/20:31 saat overlay highlight/animasi)
+                    # tak boleh menggagalkan deteksi lawan hingga ~44 dtk.
+                    # 63 petak lain tetap 100% cocok dengan FEN deterministik
+                    # agen, jadi ini bukan tebakan langkah baru.
+                    derived, proof = base, tag + " (63/64 + 1 warna-flip: " + bad[0] + ")"
                 else:
                     tr = board_occ.unique_transition(base, obs_eff, max_ply=2)
                     if not tr:
@@ -706,30 +713,6 @@ class Bridge:
                 tolerant = True
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
-            if source == "opponent_move" and pawn_moved(prev, fen):
-                # Konfirmasi 2 frame berbeda: frame animasi pion double-push
-                # di petak tengah (e3/d6) tak boleh mengunci FEN 1 kotak.
-                try:
-                    frame_mtime = os.path.getmtime(FRAME_PATH)
-                except OSError:
-                    frame_mtime = 0.0
-                now = time.time()
-                key = (fen.split()[0], fen.split()[1] if len(fen.split()) > 1 else "")
-                if (key != self.pawn_cand
-                        or not (0 < frame_mtime - self.pawn_frame_mtime)
-                        or now - self.pawn_seen_ts > PAWN_CONFIRM_WINDOW_S):
-                    self.pawn_cand = key
-                    self.pawn_frame_mtime = frame_mtime
-                    self.pawn_seen_ts = now
-                    self.pawn_wait = True
-                    # Simpan mtime frame pertama agar frame BERIKUTNYA
-                    # (mtime lebih baru) dapat mengonfirmasi kandidat ini.
-                    print("[bridge] kandidat pion menunggu konfirmasi frame "
-                          "berikutnya (anti-animasi 1 vs 2 petak): %s" % fen,
-                          flush=True)
-                    return None
-            self.pawn_cand = None
-            self.pawn_wait = False
             self.mismatch_streak = 0
             if not tolerant:
                 self._clear_hold()
@@ -913,14 +896,7 @@ class Bridge:
             uci = obj.get("uci")
             fen = self.authoritative_fen(obj.get("fen"), "opponent_move")
             if not fen:
-                if getattr(self, "pawn_wait", False):
-                    # Pion lawan belum dikonfirmasi 2 frame: jangan kirim
-                    # resync/FEN basi; status/self-heal berikutnya yang
-                    # membuktikan posisi fisik final.
-                    print("[bridge] lawan", uci,
-                          "ditahan (konfirmasi pion 2 frame), tunggu frame berikutnya",
-                          flush=True)
-                elif self.mismatch_persists(fresh_occupancy(self)):
+                if self.mismatch_persists(fresh_occupancy(self)):
                     print("[bridge] lawan", uci, "DITOLAK (mismatch menetap); minta resync", flush=True)
                     self.request_resync(sock)
                 else:
