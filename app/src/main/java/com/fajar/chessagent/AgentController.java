@@ -118,7 +118,12 @@ public final class AgentController {
                 }
             }
         }
-        if (!AgentSettings.hasCalibration(ctx)) return false;
+        if (!AgentSettings.hasCalibration(ctx)) {
+            // Frame kanonik belum tersedia saat pesan datang → biarkan
+            // auto-kalibrasi memakai quad otoritatif yang sudah ditunda.
+            c.autoCalRequest = true;
+            return false;
+        }
         boolean changed = c.whiteBottom != wb;
         AgentSettings.setWhiteBottom(ctx, wb);
         c.whiteBottom = wb;
