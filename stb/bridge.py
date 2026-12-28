@@ -58,8 +58,12 @@ DESYNC_RETRY_LIMIT = 2
 DESYNC_WINDOW_S = 30.0
 # Frame animasi pion double-push (e2→e4 / d7→d5) sempat terbaca di petak
 # tengah (e3 / d6), lalu dikonfirmasi 1 ply → FEN 1 kotak diracik sebagai
-# otoritas dan meracuni bridge + WebView Mi 17. Kandidat yang mengandung
-# perpindahan pion WAJIB terbukti pada 2 frame berbeda sebelum diadopsi.
+# otoritas dan meracuni bridge + WebView Mi 17. Klaim `opponent_move` yang
+# mengandung perpindahan pion WAJIB terbukti pada 2 frame berbeda sebelum
+# diadopsi. Hanya jalur `opponent_move`: `played` (gestur agen + "Papan sesuai
+# 64/64"), `self-heal` & `hello` memakai bukti okupansi fisik langsung —
+# memperlakukannya juga menahan langkah pion agen sendiri (20:21 d7d5 tak
+# pernah ter-commit → state tertinggal 2 ply → g2g3 tampak ambigu).
 PAWN_CONFIRM_WINDOW_S = 12.0
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
@@ -416,6 +420,7 @@ class Bridge:
         self.pawn_cand = None
         self.pawn_frame_mtime = 0.0
         self.pawn_seen_ts = 0.0
+        self.pawn_wait = False
         self.ambiguous_key = None
         self.ambiguous_since = 0.0
         self.uci = None
@@ -468,6 +473,7 @@ class Bridge:
         self.pawn_cand = None
         self.pawn_frame_mtime = 0.0
         self.pawn_seen_ts = 0.0
+        self.pawn_wait = False
         self.ambiguous_key = None
         self.ambiguous_since = 0.0
 
@@ -700,7 +706,7 @@ class Bridge:
                 tolerant = True
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
-            if pawn_moved(prev, fen):
+            if source == "opponent_move" and pawn_moved(prev, fen):
                 # Konfirmasi 2 frame berbeda: frame animasi pion double-push
                 # di petak tengah (e3/d6) tak boleh mengunci FEN 1 kotak.
                 try:
@@ -715,6 +721,7 @@ class Bridge:
                     self.pawn_cand = key
                     self.pawn_frame_mtime = frame_mtime
                     self.pawn_seen_ts = now
+                    self.pawn_wait = True
                     # Simpan mtime frame pertama agar frame BERIKUTNYA
                     # (mtime lebih baru) dapat mengonfirmasi kandidat ini.
                     print("[bridge] kandidat pion menunggu konfirmasi frame "
@@ -722,6 +729,7 @@ class Bridge:
                           flush=True)
                     return None
             self.pawn_cand = None
+            self.pawn_wait = False
             self.mismatch_streak = 0
             if not tolerant:
                 self._clear_hold()
@@ -905,7 +913,14 @@ class Bridge:
             uci = obj.get("uci")
             fen = self.authoritative_fen(obj.get("fen"), "opponent_move")
             if not fen:
-                if self.mismatch_persists(fresh_occupancy(self)):
+                if getattr(self, "pawn_wait", False):
+                    # Pion lawan belum dikonfirmasi 2 frame: jangan kirim
+                    # resync/FEN basi; status/self-heal berikutnya yang
+                    # membuktikan posisi fisik final.
+                    print("[bridge] lawan", uci,
+                          "ditahan (konfirmasi pion 2 frame), tunggu frame berikutnya",
+                          flush=True)
+                elif self.mismatch_persists(fresh_occupancy(self)):
                     print("[bridge] lawan", uci, "DITOLAK (mismatch menetap); minta resync", flush=True)
                     self.request_resync(sock)
                 else:
