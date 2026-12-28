@@ -51,8 +51,6 @@
     $('vClients').textContent = String(s.clients == null ? '-' : s.clients);
     $('vDevtools').textContent = s.devtools || '-';
     $('vFg').textContent = s.fg || '-';
-    $('vLog').textContent = s.log || '—';
-    const lg = $('vLog'); lg.scrollTop = lg.scrollHeight;
     if(lastAuto === null || !busy) togAuto.checked = Number(s.autostart) !== 0;
     btnStart.disabled = busy || on;
     btnStop.disabled = busy || !on;

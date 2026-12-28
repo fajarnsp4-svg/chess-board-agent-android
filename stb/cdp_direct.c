@@ -14,7 +14,6 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,29 +22,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
-#include <time.h>
 #include <unistd.h>
 
 #define PORT 9239
 #define PKG "com.fajar.catur"
-#define LOG "/data/local/tmp/cdp_direct.log"
-
-static void logline(const char *fmt, ...) {
-    va_list ap;
-    const char *path = getenv("CDP_DIRECT_LOG");
-    if (!path || !*path) path = LOG;
-    FILE *f = fopen(path, "a");
-    if (!f) return;
-    time_t t = time(NULL);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    fprintf(f, "%02d:%02d:%02d ", tm.tm_hour, tm.tm_min, tm.tm_sec);
-    va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
-    va_end(ap);
-    fputc('\n', f);
-    fclose(f);
-}
 
 static int cmdline_has_pkg(const char *pid) {
     char path[64], buf[4096];
@@ -164,7 +144,6 @@ static int handle_ctl(int fd, const char *path) {
             snprintf(cmd, sizeof cmd,
                      "am start --windowingMode 1 -n " PKG "/.MainActivity");
         }
-        logline("launch: %s", cmd);
         run_cmd(cmd);
         return http_reply(fd, 200, "ok"), 1;
     }
@@ -237,8 +216,8 @@ static void serve_client(int c) {
     head[hlen] = 0;
     char *nl = strstr(head, "\r\n");
     if (!nl) { close(c); return; }
-    char method[16] = {0}, path[1024] = {0};
-    sscanf(head, "%15s %1023s", method, path);
+    char path[1024] = {0};
+    sscanf(head, "%*s %1023s", path);
     if (!strncmp(path, "/__ctl/", 7)) {
         handle_ctl(c, path);
         close(c);
@@ -246,20 +225,17 @@ static void serve_client(int c) {
     }
     char *sock = find_devtools();
     if (!sock) {
-        logline("no devtools socket");
         http_reply(c, 503, "no webview devtools socket");
         close(c);
         return;
     }
     int u = unix_connect(sock);
     if (u < 0) {
-        logline("connect %s failed: %s", sock, strerror(errno));
         free(sock);
         http_reply(c, 502, "devtools connect failed");
         close(c);
         return;
     }
-    logline("%s %s -> %s", method, path, sock);
     free(sock);
     relay(c, u, head, hlen);
 }
@@ -276,11 +252,9 @@ int main(void) {
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons(PORT);
     if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) {
-        logline("bind failed: %s", strerror(errno));
         return 1;
     }
     listen(s, 32);
-    logline("listening on 0.0.0.0:%d", PORT);
     for (;;) {
         int c = accept(s, NULL, NULL);
         if (c < 0) { if (errno == EINTR) continue; break; }

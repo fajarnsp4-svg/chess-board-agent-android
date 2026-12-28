@@ -15,7 +15,7 @@ Pemetaan sisi: `playerSide` = sisi lawan yang langkahnya terdeteksi di iQOO, `cp
 
 ## Alur 1 giliran CPU (`mi17_engine_loop.py`)
 
-1. Gate: `GET /state` → bila `agent:false`, `time.sleep(0.5)` & lanjut (tidak menyentuh ADB/CDP). Bila baru terhubung, log `[engine-loop] agen iQOO terhubung; engine loop aktif`.
+1. Gate: `GET /state` → bila `agent:false`, `time.sleep(0.5)` & lanjut (tidak menyentuh CDP). Bila baru terhubung, log `[engine-loop] agen iQOO terhubung; engine loop aktif`.
 2. Bila `st.fen != webview.fen` (atau `playerSide` beda): `cmd_set_fen(target, player_side, cpu_side)` lalu verifikasi ulang; backoff bila sinkron gagal.
 3. Pastikan orientasi (`cmd_view_side`), `ensure_foreground()` bila perlu, lalu `cmd_cpu_move()` (start bila belum jalan; `start=False` untuk menunggu pencarian berjalan tanpa `sfCancel()`).
 4. `bestmove` → `POST /play {"uci": ...}` ke bridge; simpan `last_play`, tangani retry/opening dengan `play` sekali per posisi.

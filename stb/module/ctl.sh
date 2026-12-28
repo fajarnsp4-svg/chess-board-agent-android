@@ -6,7 +6,6 @@ BIN="$MODDIR/bin/cdp_direct"
 ST="$MODDIR/state"
 PIDFILE="$ST/daemon.pid"
 AUTOSTART="$ST/autostart"
-LOGFILE="$ST/daemon.log"
 BB=/data/adb/ksu/bin/busybox
 PKG=com.fajar.catur
 PORT=9239
@@ -20,7 +19,7 @@ alive_pid() {
   p="$1"
   [ -n "$p" ] || return 1
   [ -r "/proc/$p/cmdline" ] || return 1
-  cmd=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+  cmd=$(cat "/proc/$p/cmdline" 2>/dev/null | tr '\0' ' ')
   case "$cmd" in *"$BIN"*) return 0 ;; esac
   return 1
 }
@@ -58,13 +57,13 @@ foreground_pkg() {
 do_start() {
   p=$(find_pid)
   if [ -n "$p" ]; then echo "$p" > "$PIDFILE"; echo "sudah jalan: $p"; return 0; fi
-  CDP_DIRECT_LOG="$LOGFILE" nohup "$BIN" </dev/null >>"$LOGFILE" 2>&1 &
+  nohup "$BIN" </dev/null >/dev/null 2>&1 &
   p=$!
   echo "$p" > "$PIDFILE"
   sleep 0.4
   if alive_pid "$p"; then echo "start: $p"; return 0; fi
   rm -f "$PIDFILE"
-  echo "GAGAL start; cek $LOGFILE"
+  echo "GAGAL start"
   return 1
 }
 
@@ -91,9 +90,8 @@ do_status() {
   dt=$(devtools_name); fg=$(foreground_pkg)
   clients=$($BB awk -v port=$(printf '%04X' "$PORT") '$4=="01" && $2 ~ (":" port "$") {n++} END{print n+0}' /proc/net/tcp 2>/dev/null)
   [ -n "$clients" ] || clients=0
-  log=$(tail -n 12 "$LOGFILE" 2>/dev/null | sed 's/\\/\\\\/g; s/"/\\"/g' | $BB awk '{printf "%s\\n", $0}')
-  printf '{"running":%s,"pid":%s,"autostart":%s,"port":%s,"clients":%s,"devtools":"%s","fg":"%s","log":"%s"}\n' \
-    "$run" "${p:-0}" "$auto" "$PORT" "$clients" "$(esc "$dt")" "$(esc "$fg")" "$log"
+  printf '{"running":%s,"pid":%s,"autostart":%s,"port":%s,"clients":%s,"devtools":"%s","fg":"%s"}\n' \
+    "$run" "${p:-0}" "$auto" "$PORT" "$clients" "$(esc "$dt")" "$(esc "$fg")"
 }
 
 case "$1" in

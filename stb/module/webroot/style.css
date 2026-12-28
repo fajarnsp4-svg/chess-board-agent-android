@@ -37,6 +37,5 @@ code{font-family:ui-monospace,monospace;font-size:12px;color:var(--accent)}
 .value{display:block;font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .value.small{font-size:12px;font-weight:500}
 .mono{font-family:ui-monospace,monospace}
-.log{margin:0;background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:10px;font:11px/1.5 ui-monospace,monospace;color:#b6c2cf;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 .error{margin:10px 0 0;padding:8px 10px;border-radius:8px;background:#3d1d1f;color:#ffb3b0;font-size:12px}
 @media(max-width:480px){.grid{grid-template-columns:1fr}.hero{flex-direction:column}}
