@@ -7,9 +7,7 @@ Requires=chess-bridge.service
 [Service]
 Type=simple
 WorkingDirectory=/root/opencode/chess-agent
-# Jalur utama = WS langsung ke cdp_direct di Mi 17 (tanpa ADB).
-# adb-auto hanya fallback bila forwarder HP sedang mati.
-ExecStartPre=-/bin/sh -c 'curl -sf --max-time 1 -H "Host: 127.0.0.1:9239" http://100.102.251.34:9239/__ctl/ping >/dev/null || curl -sf --max-time 1 -H "Host: 127.0.0.1:9239" http://192.168.50.218:9239/__ctl/ping >/dev/null || /usr/local/bin/adb-auto -force'
+# WS CDP langsung ke modul KernelSU mi17_cdp_direct di Mi 17 (tanpa ADB).
 ExecStart=/bin/sh -c 'exec /usr/bin/python3 -u /root/opencode/chess-agent/mi17_engine_loop.py --direct auto --bridge http://127.0.0.1:8765 >> /root/opencode/chess-agent/engine_loop.log 2>&1'
 Restart=always
 RestartSec=3

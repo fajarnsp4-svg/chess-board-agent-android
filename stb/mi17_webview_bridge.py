@@ -10,18 +10,20 @@ Penting: MainActivity.onPause() mengirim `stop` ke Stockfish & window.onAppPause
 membatalkan pencarian saat app masuk background. Jadi app harus tetap foreground
 saat menunggu bestmove (opsi --launch bila perlu).
 
+Jalur kontrol = WS CDP langsung ke modul KernelSU `mi17_cdp_direct` di Mi 17
+(TCP :9239 -> @webview_devtools_remote_<pid>), TANPA ADB / adb forward.
+
 Pakai:
-  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 state
-  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 setup --side b
-  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 feed e7e5 --timeout 15
-  python3 stb/mi17_webview_bridge.py --adb 100.102.251.34:45405 serve   # stdin JSON per baris
+  python3 stb/mi17_webview_bridge.py --direct auto state
+  python3 stb/mi17_webview_bridge.py --direct auto setup --side b
+  python3 stb/mi17_webview_bridge.py --direct auto feed e7e5 --timeout 15
+  python3 stb/mi17_webview_bridge.py --direct auto serve   # stdin JSON per baris
 """
 
 import argparse
 import base64
 import json
 import os
-import re
 import socket
 import struct
 import subprocess
@@ -48,9 +50,8 @@ def send_masked_text(sock, obj):
     sock.sendall(hdr + mask + masked)
 
 PKG = "com.fajar.catur"
-ADB_BIN = os.environ.get("ADB", "/opt/platform-tools/adb")  # v1.0.41, jangan pakai adb sistem 1.0.39
 DIRECT_PORT = 9239
-MI17_MAC = "ba:fc:09:00:7a:8b"  # wlan0 Mi 17, untuk discovery via ARP tanpa ADB
+MI17_MAC = "ba:fc:09:00:7a:8b"  # wlan0 Mi 17, untuk discovery via ARP
 DIRECT_CANDIDATES = ("100.102.251.34", "192.168.50.218")
 
 
@@ -129,113 +130,29 @@ def ctl_launch(direct, act=0, force=False):
                           timeout=6).strip()
 
 
-def adb(target, *args, timeout=15):
-    cmd = [ADB_BIN, "-s", target] + list(args)
-    return subprocess.check_output(cmd, timeout=timeout).decode("utf-8", "replace")
-
-
-def find_devtools_socket(target):
-    """Pilih socket DevTools milik proses com.fajar.catur yang sedang hidup.
-
-    Jangan pernah ambil names[0] secara buta: setelah `am start -n` berulang
-    (launchMode=standard) ada banyak WebView socket, dan socket pertama bisa
-    milik proses zombie yang localStorage-nya menimpa papan yang aktif.
-    """
-    try:
-        out = adb(target, "shell", "su -c 'cat /proc/net/unix'")
-    except subprocess.CalledProcessError:
-        out = adb(target, "shell", "cat", "/proc/net/unix")
-    names = []
-    for line in out.splitlines():
-        if "webview_devtools_remote" in line:
-            name = line.split()[-1]
-            if name.startswith("@"):
-                name = name[1:]
-            names.append(name)
-    if not names:
-        raise RuntimeError("WebView DevTools socket belum ada; buka/jalankan " + PKG + " dulu")
-    if len(names) == 1:
-        return names[0]
-    for name in names:
-        pid = name.rsplit("_", 1)[-1]
-        if not pid.isdigit():
-            continue
-        try:
-            cmdline = adb(target, "shell", "cat /proc/%s/cmdline" % pid)
-        except subprocess.CalledProcessError:
-            continue
-        if PKG in cmdline:
-            return name
-    print("[cdp] PERINGATAN: %d socket WebView, tak ada yang cocok PID %s; pakai %s"
-          % (len(names), PKG, names[-1]), file=sys.stderr, flush=True)
-    return names[-1]
-
-
-def foreground_ok(target):
-    """Satu-satunya fokus depan (sama dengan engine_loop.current_focus).
-
-    Jangan memakai baris `topResumedActivity` pertama: dalam mode floating/
-    freeform, `com.fajar.catur` tetap tercantum di topResumedActivity walau
-    mCurrentFocus sudah pindah ke app lain → onPause() mematikan Stockfish,
-    tapi pengecekan mengira app masih foreground.
-    """
-    try:
-        out = adb(target, "shell", "dumpsys window | grep mCurrentFocus")
-    except subprocess.CalledProcessError:
-        return None
-    m = re.search(r"u0\s+([A-Za-z0-9_.$]+)/", out)
-    return (m.group(1) == PKG) if m else None
-
-
 class Cdp:
-    def __init__(self, target, local_port=9233, launch=False, direct=None):
-        """direct = host Mi 17 yang menjalankan cdp_direct (tanpa ADB).
-        Bila None, auto-detect lewat discover_direct_host(); bila tak ada,
-        jatuh ke jalur lama ADB forward.
-        """
-        self.target = target
-        self.local_port = local_port
-        if direct is None and os.environ.get("MI17_CDP_DIRECT", "1") != "0":
+    def __init__(self, direct=None, launch=False):
+        """direct = host[:port] modul cdp_direct di Mi 17; None = auto-discover."""
+        if not direct:
             direct = discover_direct_host()
+        if not direct:
+            raise RuntimeError("cdp_direct di Mi 17 tak ditemukan; start modul KernelSU mi17_cdp_direct")
         self.direct = direct
-        if direct:
-            host, port = direct.split(":")[0], int(direct.split(":")[1]) if ":" in direct else DIRECT_PORT
+        host, port = direct.split(":")[0], int(direct.split(":")[1]) if ":" in direct else DIRECT_PORT
+        self.host, self.port = host, port
+        fg = ctl_fg(host)
+        act_n = ctl_act_count(host)
+        if launch and fg != PKG:
+            # JANGAN `am start -n` (standard): tiap background→foreground
+            # membuat Activity + WebView + Stockfish WASM baru yang berbagi
+            # localStorage 'caturLive' dan saling menimpa → papan membeku.
+            ctl_launch(host, act_n)
+            time.sleep(1.5)
             fg = ctl_fg(host)
-            act_n = ctl_act_count(host)
-            if launch and fg != PKG:
-                # JANGAN `am start -n` (standard): tiap background→foreground
-                # membuat Activity + WebView + Stockfish WASM baru yang berbagi
-                # localStorage 'caturLive' dan saling menimpa → papan membeku.
-                ctl_launch(host, act_n)
-                time.sleep(1.5)
-                fg = ctl_fg(host)
-            if fg and fg != PKG:
-                print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
-                      file=sys.stderr, flush=True)
-            pages = json.loads(direct_urlopen(host, port, "/json", timeout=5))
-            connect_host = host
-        else:
-            if launch and foreground_ok(target) is False:
-                try:
-                    act_n = int(adb(target, "shell",
-                                    "dumpsys activity activities | grep -o "
-                                    "'ActivityRecord{[0-9]* u0 %s/' | sort -u | wc -l" % PKG
-                                    ).strip() or 0)
-                except Exception:
-                    act_n = 0
-                flag = "-f 0x00020000 " if act_n > 0 else ""
-                adb(target, "shell", "am start %s-n %s/.MainActivity" % (flag, PKG))
-                time.sleep(1.5)
-            fg = foreground_ok(target)
-            if fg is False:
-                print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
-                      file=sys.stderr, flush=True)
-            self.sock_name = find_devtools_socket(target)
-            adb(target, "forward", "tcp:%d" % local_port, "localabstract:" + self.sock_name)
-            pages = json.loads(urllib.request.urlopen(
-                "http://127.0.0.1:%d/json" % local_port, timeout=5).read().decode())
-            connect_host = "127.0.0.1"
-            port = local_port
+        if fg and fg != PKG:
+            print("[cdp] PERINGATAN: " + PKG + " di background; onPause() akan menghentikan Stockfish.",
+                  file=sys.stderr, flush=True)
+        pages = json.loads(direct_urlopen(host, port, "/json", timeout=5))
         app_pages = [p for p in pages
                      if "appassets.androidplatform.net" in p.get("url", "")]
         if len(app_pages) > 1:
@@ -254,13 +171,14 @@ class Cdp:
         if not page:
             raise RuntimeError("Halaman WebView tak ditemukan di /json")
         url = page["webSocketDebuggerUrl"]
-        path = ("127.0.0.1:%d" % local_port)
-        path = url.split(path, 1)[-1] if path in url else "/devtools/page/" + page["id"]
-        self.sock = socket.create_connection((connect_host, port if direct else local_port), timeout=8)
+        token = "/devtools/page/" + page["id"]
+        query = url.split(token, 1)[1] if token in url else ""
+        path = token + query
+        self.sock = socket.create_connection((host, port), timeout=8)
         key = base64.b64encode(os.urandom(16)).decode()
         req = ("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\n"
                "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
-               % (local_port, key))
+               % (port, key))
         self.sock.sendall(req.encode())
         head = b""
         while b"\r\n\r\n" not in head:
@@ -488,9 +406,8 @@ def cmd_feed(c, uci, timeout=20):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--adb", default="100.102.251.34:45405", help="target ADB Mi 17 (fallback)")
-    ap.add_argument("--direct", default=None, help="host[:port] cdp_direct di Mi 17 (tanpa ADB); 'auto' = cari otomatis")
-    ap.add_argument("--port", type=int, default=9233, help="port forward CDP lokal (mode ADB)")
+    ap.add_argument("--direct", default="auto",
+                    help="host[:port] cdp_direct di Mi 17; 'auto' = cari otomatis")
     ap.add_argument("--launch", action="store_true", help="bawa com.fajar.catur ke foreground bila belum")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("state")
@@ -503,11 +420,9 @@ def main():
         sys.exit(1)
 
     direct = None
-    if args.direct == "auto":
-        direct = discover_direct_host()
-    elif args.direct:
+    if args.direct != "auto":
         direct = args.direct if ":" in args.direct else args.direct + ":" + str(DIRECT_PORT)
-    c = Cdp(args.adb, args.port, args.launch, direct=direct)
+    c = Cdp(direct, args.launch)
     try:
         if args.cmd == "state":
             print(json.dumps(cmd_state(c)))

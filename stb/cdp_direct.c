@@ -32,7 +32,9 @@
 
 static void logline(const char *fmt, ...) {
     va_list ap;
-    FILE *f = fopen(LOG, "a");
+    const char *path = getenv("CDP_DIRECT_LOG");
+    if (!path || !*path) path = LOG;
+    FILE *f = fopen(path, "a");
     if (!f) return;
     time_t t = time(NULL);
     struct tm tm;

@@ -1,14 +1,14 @@
 # Agen Mi 17 (CPU Stockfish via WebView + CDP)
 
-Perangkat target utama: **Xiaomi Mi 17** (`pudding`/`25113PN0EG`, Android 16, slot `_a`), app **`com.fajar.catur`** (WebView + Stockfish 19 Full, aset `assets/index.html`, `assets/engine.js`, `assets/stockfish_apk.js`). **Jalur utama sejak 2026-12-28 = WebSocket CDP langsung tanpa ADB**: `cdp_direct` (biner aarch64 statis root di Mi 17) mendengar TCP `:9239` dan meneruskan ke `@webview_devtools_remote_<pid>` yang di-resolve ulang per koneksi dari `/proc/net/unix` + `/proc/<pid>/cmdline`. Endpoint control `/__ctl/fg`, `/__ctl/act_count`, `/__ctl/launch`, `/__ctl/ping` menggantikan `adb shell dumpsys`/`am start`. STB menemukan host lewat `MI17_CDP_HOST` → cache `.cdp_direct_host` → Tailscale `100.102.251.34` → ARP MAC `ba:fc:09:00:7a:8b` → `192.168.50.218`. ADB (`192.168.50.218:38127`, cache `.adb_target`) hanya fallback bila forwarder mati.
+Perangkat target utama: **Xiaomi Mi 17** (`pudding`/`25113PN0EG`, Android 16, slot `_a`), app **`com.fajar.catur`** (WebView + Stockfish 19 Full, aset `assets/index.html`, `assets/engine.js`, `assets/stockfish_apk.js`). **Sejak 2026-12-28 = WebSocket CDP langsung, TANPA ADB**: modul KernelSU Next **`mi17_cdp_direct`** (`/data/adb/modules/mi17_cdp_direct/`, biner aarch64 statis root `bin/cdp_direct`) mendengar TCP `:9239` dan meneruskan ke `@webview_devtools_remote_<pid>` yang di-resolve ulang per koneksi dari `/proc/net/unix` + `/proc/<pid>/cmdline`. Endpoint control `/__ctl/fg`, `/__ctl/act_count`, `/__ctl/launch`, `/__ctl/ping` menggantikan `adb shell dumpsys`/`am start`. WebUI modul + tombol Action = start/stop manual, `service.sh` = auto-start saat boot, `ctl.sh` = satu-satunya kontrol daemon. STB menemukan host lewat `MI17_CDP_HOST` → cache `.cdp_direct_host` → Tailscale `100.102.251.34` → ARP MAC `ba:fc:09:00:7a:8b` → `192.168.50.218`. **Tidak ada fallback ADB.**
 
 ## Komponen
 
 | File | Peran |
 | --- | --- |
 | `mi17_engine_loop.py` | Loop: baca `GET /state` → gate `agent` → sinkron FEN → `cmd_cpu_move()` → `POST /play` + replay `play` bila perlu |
-| `mi17_webview_bridge.py` | Klien CDP Python stdlib: `discover_direct_host()` → `ws://<host>:9239/devtools/page/...` (mode direct, default) atau `adb forward` lokal `:9233` (fallback); `cmd_state`, `cmd_setup`, `cmd_set_fen`, `cmd_cpu_move`, `cmd_feed`, `cmd_view_side`, `ctl_fg`/`ctl_act_count`/`ctl_launch` |
-| `cdp_direct.c`, `cdp_direct_service.sh` | Forwarder TCP→abstract Unix socket DevTools root di Mi 17 (tanpa ADB) + skrip boot `/data/adb/service.d/99-cdp-direct.sh`, biner `/data/adb/cdp_direct` |
+| `mi17_webview_bridge.py` | Klien CDP Python stdlib: `discover_direct_host()` → `ws://<host>:9239/devtools/page/...`; `cmd_state`, `cmd_setup`, `cmd_set_fen`, `cmd_cpu_move`, `cmd_feed`, `cmd_view_side`, `ctl_fg`/`ctl_act_count`/`ctl_launch` |
+| `cdp_direct.c`, `module/` | Forwarder TCP→abstract Unix socket DevTools + paket modul KSU (`module.prop`, `ctl.sh`, `service.sh`, `action.sh`, `uninstall.sh`, `webroot/` WebUI) |
 | `/tmp/opencode/chess-agent/mi17_index.html`, `mi17_engine.js`, `/tmp/opencode/stockfish_apk.js` | Aset WebView yang diinjeksi/dipakai (sumber sinkron dengan `com.fajar.catur`) |
 
 Pemetaan sisi: `playerSide` = sisi lawan yang langkahnya terdeteksi di iQOO, `cpuSide` = sisi agen iQOO / Stockfish. Bila agen iQOO Hitam → `playerSide=w`, `cpuSide=b`, `viewSide=b`.

@@ -15,15 +15,12 @@ Tidak perlu rebuild APK: memakai hook JS yang sudah ada di index.html.
 
 import argparse
 import json
-import os
-import re
-import subprocess
 import time
 import urllib.request
 
 import chess
 
-from mi17_webview_bridge import (ADB_BIN, Cdp, adb, cmd_cpu_move, cmd_feed,
+from mi17_webview_bridge import (Cdp, cmd_cpu_move, cmd_feed,
                                  cmd_set_fen, cmd_setup, cmd_state, cmd_view_side,
                                  DIRECT_PORT, ctl_act_count, ctl_fg, ctl_launch,
                                  discover_direct_host)
@@ -94,80 +91,16 @@ def post_play(base, uci, fen=None):
         return json.loads(r.read().decode())
 
 
-def current_focus(target, direct=None):
-    if direct:
-        return ctl_fg(direct.split(":")[0])
-    try:
-        out = adb(target, "shell", "dumpsys window | grep mCurrentFocus")
-    except Exception:
-        return None
-    m = re.search(r"u0\s+([A-Za-z0-9_.$]+)/", out)
-    return m.group(1) if m else None
+def current_focus(direct):
+    return ctl_fg(direct.split(":")[0])
 
 
-def resolve_activity(target, pkg):
-    try:
-        out = adb(target, "shell", "cmd package resolve-activity --brief " + pkg)
-        for line in out.splitlines():
-            if "/" in line and not line.startswith("No activity"):
-                return line.strip().split()[-1]
-    except Exception:
-        pass
-    return None
+def activity_count(direct, pkg):
+    """Jumlah instance Activity unik lewat endpoint /__ctl/act_count di Mi 17."""
+    return ctl_act_count(direct.split(":")[0])
 
 
-TARGET_CACHE = "/root/opencode/chess-agent/.adb_target"
-
-
-def detect_target():
-    """Endpoint ADB yang sedang online (Tailscale/LAN/USB), bukan IP basi."""
-    def cached():
-        try:
-            return open(TARGET_CACHE).read().strip()
-        except Exception:
-            return ""
-    try:
-        out = subprocess.check_output(
-            [ADB_BIN, "devices", "-l"], timeout=15).decode("utf-8", "replace")
-    except Exception:
-        return cached() or "192.168.50.218:46397"
-    online = []
-    for line in out.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == "device":
-            online.append(parts[0])
-    prev = cached()
-    # Port dinamis: bila cache masih online, pakai itu dulu (stabil antar ply).
-    if prev in online:
-        return prev
-    for line in out.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == "device" and "product:pudding" in line:
-            t = parts[0]
-            try:
-                open(TARGET_CACHE, "w").write(t + "\n")
-            except Exception:
-                pass
-            return t
-    if online:
-        return online[0]
-    return prev or "192.168.50.218:46397"
-
-
-def activity_count(target, pkg, direct=None):
-    """Jumlah instance Activity unik (bukan jumlah baris di dumpsys)."""
-    if direct:
-        return ctl_act_count(direct.split(":")[0])
-    try:
-        out = adb(target, "shell",
-                  "dumpsys activity activities | grep -o "
-                  "'ActivityRecord{[0-9]* u0 %s/' | sort -u | wc -l" % pkg)
-        return int(out.strip() or 0)
-    except Exception:
-        return 0
-
-
-def ensure_foreground(target, pkg, reset_cdp=None, direct=None):
+def ensure_foreground(direct, pkg, reset_cdp=None):
     """Bawa com.fajar.catur ke foreground TANPA membuat Activity/WebView baru.
 
     Akar hang/desync 2026-12-28 16:30–16:37: `am start -n pkg/.MainActivity`
@@ -176,56 +109,41 @@ def ensure_foreground(target, pkg, reset_cdp=None, direct=None):
     satu menimpa yang lain, CDP memilih page pertama (bisa zombie), sehingga
     papan Mi17 membeku sementara bestmove tetap keluar.
 
-    FLAG_ACTIVITY_REORDER_TO_FRONT (0x00020000) memindahkan instance yang sudah
-    ada ke depan tanpa menginstansiasi ulang. Bila duplikat sudah terlanjur ada,
-    force-stop sekali → tepat satu Activity/WebView, lalu reconnect CDP.
+    `/__ctl/launch?act=N` memakai FLAG_ACTIVITY_REORDER_TO_FRONT (0x00020000)
+    bila N==1 + `--windowingMode 1`, tanpa menginstansiasi ulang. Bila duplikat
+    sudah terlanjur ada, force-stop sekali → tepat satu Activity/WebView, lalu
+    reconnect CDP.
     """
-    n = activity_count(target, pkg, direct)
+    n = activity_count(direct, pkg)
     if n > 1:
         print("[engine-loop] Membersihkan %d instance %s → 1 instance"
               % (n, pkg), flush=True)
-        if direct:
-            ctl_launch(direct.split(":")[0], 0, force=True)
-        else:
-            adb(target, "shell", "am force-stop " + pkg)
-            time.sleep(0.6)
-            adb(target, "shell", "am start --windowingMode 1 -n %s/.MainActivity" % pkg)
+        ctl_launch(direct.split(":")[0], 0, force=True)
         time.sleep(1.5)
         if reset_cdp:
             reset_cdp("instance duplikat dibersihkan")
-        return current_focus(target, direct)
-    if current_focus(target, direct) == pkg:
+        return current_focus(direct)
+    if current_focus(direct) == pkg:
         return None
     try:
-        if direct:
-            # /__ctl/launch?act=N memakai FLAG_ACTIVITY_REORDER_TO_FRONT bila
-            # N==1 dan --windowingMode 1, tanpa membuat WebView/Stockfish baru.
-            ctl_launch(direct.split(":")[0], n)
-        elif n > 0:
-            # --windowingMode 1 (fullscreen) mengeluarkan task dari freeform/
-            # floating window: dalam freeform mCurrentFocus tetap di app lain
-            # walau Activity terlihat → onPause() mematikan Stockfish.
-            adb(target, "shell",
-                "am start --windowingMode 1 -f 0x00020000 -n %s/.MainActivity" % pkg)
-        else:
-            adb(target, "shell",
-                "am start --windowingMode 1 -n %s/.MainActivity" % pkg)
+        # /__ctl/launch?act=N: --windowingMode 1 mengeluarkan task dari
+        # freeform/floating (mCurrentFocus bisa di app lain walau Activity
+        # terlihat → onPause() mematikan Stockfish).
+        ctl_launch(direct.split(":")[0], n)
         time.sleep(0.7)
     except Exception as e:
         print("[engine-loop] gagal bawa", pkg, "ke foreground:", e, flush=True)
-    after = activity_count(target, pkg, direct)
+    after = activity_count(direct, pkg)
     if after > 1:
         print("[engine-loop] PERINGATAN: %d Activity %s (harusnya 1)"
               % (after, pkg), flush=True)
-    return current_focus(target, direct)
+    return current_focus(direct)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--adb", default=None)
     ap.add_argument("--direct", default="auto",
-                    help="host[:port] cdp_direct (tanpa ADB); 'auto' = cari, '0' = pakai ADB")
-    ap.add_argument("--cdp-port", type=int, default=9233)
+                    help="host[:port] modul cdp_direct di Mi 17; 'auto' = cari otomatis")
     ap.add_argument("--bridge", default="http://127.0.0.1:8765")
     ap.add_argument("--launch", action="store_true")
     ap.add_argument("--timeout", type=int, default=90)
@@ -236,25 +154,26 @@ def main():
         direct = discover_direct_host(verbose=True)
     elif args.direct not in ("0", "off", "none", ""):
         direct = args.direct if ":" in args.direct else args.direct + ":" + str(DIRECT_PORT)
-    target = None if direct else (args.adb or detect_target())
-    mode = ("direct WS %s" % direct) if direct else ("ADB %s" % target)
+    if not direct:
+        raise SystemExit("[engine-loop] modul mi17_cdp_direct tak ditemukan di Mi 17; "
+                         "start lewat WebUI KernelSU / action.sh")
 
     c = None
     last_opponent = None
     configured_side = None
-    print("[engine-loop] mode=%s; siap; menunggu opponent_move dari %s"
-          % (mode, base), flush=True)
+    print("[engine-loop] mode=direct WS %s; siap; menunggu opponent_move dari %s"
+          % (direct, base), flush=True)
 
     def cdp():
         nonlocal c, direct
         if c is None:
-            if direct is None and os.environ.get("MI17_CDP_DIRECT", "1") != "0":
+            if not direct:
                 direct = discover_direct_host()
-            c = Cdp(target, args.cdp_port, True, direct=direct)
+            c = Cdp(direct, True)
         return c
 
     def drop_cdp(e="reset"):
-        nonlocal c, configured_side, direct, target
+        nonlocal c, configured_side, direct
         print("[engine-loop] CDP error, sambung ulang:", e, flush=True)
         if c is not None:
             try:
@@ -266,10 +185,6 @@ def main():
             h = discover_direct_host()
             if h:
                 direct = h + ":" + str(DIRECT_PORT)
-                target = None
-            else:
-                direct = None
-                target = args.adb or detect_target()
         configured_side = None
 
     # Satu bestmove per posisi: Stockfish TIDAK dijalankan ulang selama kita
@@ -293,7 +208,7 @@ def main():
                 time.sleep(1)
                 continue
 
-            # Engine loop hanya menyentuh ADB/CDP Mi 17 saat agen iQOO benar-
+            # Engine loop hanya menyentuh CDP Mi 17 saat agen iQOO benar-
             # benar terhubung (tombol Start). Saat agen mati, loop tidur agar
             # tidak menarik com.fajar.catur ke foreground / mengganggu Mi 17.
             if not st.get("agent"):
@@ -310,7 +225,7 @@ def main():
             # HOLD dari bridge: okupansi fisik menetap tak terbukti 64/64
             # (mis. ratu putih lenyap dari g3 saat drag Qxg6 terputus, 63/64
             # g3:./W) atau DESYNC berulang pada gestur yang sama. Jangan
-            # mengirim ulang play apalagi menyentuh ADB/CDP Mi 17; tunggu
+            # mengirim ulang play apalagi menyentuh CDP Mi 17; tunggu
             # bukti 64/64 / partai baru yang melepaskan HOLD di authoritative_fen.
             if st.get("hold"):
                 if not hold_logged:
@@ -410,7 +325,7 @@ def main():
                 new_opp = bool(opp and opp != last_opponent and fen)
                 cur = cmd_state(cl)
                 if fen and (not same_position(cur["fen"], fen)
-                            or activity_count(target, PKG) > 1):
+                            or activity_count(direct, PKG) > 1):
                     synced = False
                     for attempt in range(3):
                         # WebView bisa saja sudah MENYELESAIKAN bestmove CPU
@@ -428,8 +343,8 @@ def main():
                                       % (auto_uci, cur["fen"]), flush=True)
                             synced = True
                             break
-                        if activity_count(target, PKG) > 1:
-                            ensure_foreground(target, PKG, drop_cdp, direct)
+                        if activity_count(direct, PKG) > 1:
+                            ensure_foreground(direct, PKG, drop_cdp)
                             time.sleep(0.3)
                             if c is None:
                                 cl = cdp()
@@ -444,7 +359,7 @@ def main():
                         time.sleep(0.35)  # pastikan tak ditimpa WebView/Stockfish lain
                         cur = cmd_state(cl)
                         if (same_position(cur["fen"], fen)
-                                and activity_count(target, PKG) <= 1):
+                                and activity_count(direct, PKG) <= 1):
                             synced = True
                             break
                     if not synced and not same_position(cur["fen"], fen):
@@ -462,7 +377,7 @@ def main():
                     # terverifikasi, lalu teruskan bestmove ke iQOO.
                     # Jangan kembalikan fokus ke app lain: onPause() di com.fajar.catur
                     # mematikan Stockfish dan memicu delay/restart pencarian tiap ply.
-                    ensure_foreground(target, PKG, drop_cdp, direct)
+                    ensure_foreground(direct, PKG, drop_cdp)
                     if c is None:
                         cl = cdp()
                     start = (search_for != placement)
@@ -505,7 +420,7 @@ def main():
                 time.sleep(0.35)
             except Exception as e:
                 drop_cdp(e)
-                # Backoff: jangan membanjiri ADB (dumpsys + su + forward) tiap 2 dtk
+                # Backoff: jangan membanjiri endpoint kontrol/devtools tiap 2 dtk
                 # saat aplikasi Mi 17 sedang mati/background — itu memicu hang.
                 time.sleep(8)
     except KeyboardInterrupt:

@@ -1,13 +1,13 @@
 # Agen STB (bridge otoritas FEN :8765)
 
-Host: **Armbian STB `arm-64`, `192.168.50.106`**, Python 3 stdlib + `board_occ.py` (numpy/cv2 bila tersedia). Direktori aktif: `/root/opencode/chess-agent/` (salinan sinkron di repo `stb/`). Log: `bridge.log`, `engine_loop.log`. State: `bridge_state.json`, frame terakhir: `last_frame.jpg`, cache ADB: `.adb_target`.
+Host: **Armbian STB `arm-64`, `192.168.50.106`**, Python 3 stdlib + `board_occ.py` (numpy/cv2 bila tersedia). Direktori aktif: `/root/opencode/chess-agent/` (salinan sinkron di repo `stb/`). Log: `bridge.log`, `engine_loop.log`. State: `bridge_state.json`, frame terakhir: `last_frame.jpg`, cache host Mi 17: `.cdp_direct_host`.
 
 ## Auto-start systemd
 
 | Unit | Isi | File repo |
 | --- | --- | --- |
 | `chess-bridge.service` | `python3 -u bridge.py --external`, `Restart=always` (`RestartSec=2`), `KillMode=process`, log ke `bridge.log` | `stb/chess-bridge.service` |
-| `chess-engine.service` | `Requires=chess-bridge.service`, `After=network-online.target chess-bridge.service`, `ExecStartPre` cek `/__ctl/ping` (fallback `adb-auto -force` saja bila forwarder mati), `python3 -u mi17_engine_loop.py --direct auto --bridge http://127.0.0.1:8765`, `Restart=always` (`RestartSec=3`), log ke `engine_loop.log` | `stb/chess-engine.service` |
+| `chess-engine.service` | `Requires=chess-bridge.service`, `After=network-online.target chess-bridge.service`, `python3 -u mi17_engine_loop.py --direct auto --bridge http://127.0.0.1:8765`, `Restart=always` (`RestartSec=3`), log ke `engine_loop.log`; **tanpa ADB / `adb-auto`** | `stb/chess-engine.service` |
 
 Keduanya `enabled` (hidup saat boot). `sh -c 'exec … >> log 2>&1'` dipakai karena systemd 237 belum mendukung `StandardOutput=append:`.
 

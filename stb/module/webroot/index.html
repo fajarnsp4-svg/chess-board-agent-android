@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Mi 17 CDP Direct Bridge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="hero">
+    <div>
+      <p class="eyebrow">KernelSU Module</p>
+      <h1>Mi 17 CDP Direct Bridge</h1>
+      <p class="sub">WebSocket CDP langsung ke WebView <code>com.fajar.catur</code> — tanpa ADB</p>
+    </div>
+    <div class="pill" id="pill"><span class="dot"></span><span id="pillText">…</span></div>
+  </header>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Kontrol daemon</h2>
+      <span class="muted" id="uptime">TCP :9239</span>
+    </div>
+    <div class="buttons">
+      <button id="btnStart" class="btn primary">Start</button>
+      <button id="btnStop" class="btn danger">Stop</button>
+      <button id="btnRestart" class="btn">Restart</button>
+    </div>
+    <label class="row">
+      <div class="row-text">
+        <span class="row-title">Auto-start saat boot</span>
+        <span class="row-desc">Jalankan <code>cdp_direct</code> otomatis lewat <code>service.sh</code>.</span>
+      </div>
+      <span class="switch"><input type="checkbox" id="togAuto"><span class="slider"></span></span>
+    </label>
+    <p class="error" id="err" hidden></p>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>Status</h2></div>
+    <div class="grid">
+      <div class="stat"><span class="label">PID</span><span class="value mono" id="vPid">-</span></div>
+      <div class="stat"><span class="label">Koneksi WS aktif</span><span class="value mono" id="vClients">-</span></div>
+      <div class="stat"><span class="label">DevTools socket</span><span class="value mono small" id="vDevtools">-</span></div>
+      <div class="stat"><span class="label">Foreground</span><span class="value mono small" id="vFg">-</span></div>
+      <div class="stat"><span class="label">Endpoint LAN</span><span class="value mono small" id="vLan">-</span></div>
+      <div class="stat"><span class="label">Endpoint Tailscale</span><span class="value mono small" id="vTs">-</span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>Log terakhir</h2><span class="muted">auto-refresh 2 dtk</span></div>
+    <pre class="log" id="vLog">—</pre>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

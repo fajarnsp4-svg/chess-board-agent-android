@@ -16,7 +16,7 @@
 | --- | --- |
 | `bridge.log` | `hello: FEN otoritatif`, `-> resync`, `-> calibrate`, `lawan: <uci> conf 1.00`, `played <uci>`, `-> play`, `DITOLAK (frame transien)`, `resync ditahan`, `status ... phone_t=<ms HP>` |
 | `engine_loop.log` | `agen iQOO terhubung/putus; loop tidur`, `sinkron FEN`, `CPU (giliran agen) -> play`, `Stockfish belum selesai dalam 90 dtk`, `game over`, `STOP: gestur ... gagal 3 kali` |
-| `journalctl -u chess-*.service` | start/restart systemd, `adb-auto` reconnect |
+| `journalctl -u chess-*.service` | start/restart systemd; `engine_loop.log` mencatat `mode=direct WS <host>` |
 | `dumpsys window \\| grep mCurrentFocus` | harus `com.fajar.catur/...MainActivity` saat partai (bukan `ai.opencode.mobilecode`) |
 
 `phone_t` pada `status` adalah epoch ms dari HP iQOO — berguna mengukur jeda nyata di sisi agen (bukan jam STB).
@@ -35,7 +35,7 @@
 | Pion lawan 2 kotak di iQOO tapi 1 kotak di Mi 17 (`e4:W/., e3:./W` 60–62/64, `0 kandidat FEN`) | Frame mid-animasi double-push terbaca di petak tengah (`e2e3`), lalu menghasilkan 2 kandidat turn (`b` vs `w`) → deadlock | HOLD ambiguitas + `resync-gate` self-heal + reconnect `hello` memulihkan posisi fisik. Gerbang 2-frame pion di STB **sudah dicabut (20:29)** karena memperlambat semua langkah pion ~30–44 dtk; perbaikan akar ada di agen iQOO (2 frame stabil sebelum `opponent_move`) |
 | Langkah lawan (pion/ratu/gajah) mandek ~44 dtk, log `0 kandidat FEN` dengan `a7:W/B` | Satu petak warna bidak terbalik pada frame overlay → `claimed 63/64` ditolak, agen diam sampai watchdog | **sudah diperbaiki (20:33)**: `single_color_flip()` menerima 1 warna-flip pada klaim agen bila 63 petak lain cocok 100%; `resync-gate` memulihkan state bila agen sudah diam |
 | `clients:0`, `agent:false` | Agen iQOO Stop / WS putus | Normal: engine loop tidur; tekan Start agen (atau cek `WS putus` + jaringan) |
-| `cdp_direct` / WS Mi 17 mati | Proses `cdp_direct` di HP mati atau IP berubah | Cek `curl -s -H 'Host: 127.0.0.1:9239' http://192.168.50.218:9239/__ctl/ping`; bila mati jalankan `/data/adb/service.d/99-cdp-direct.sh` di Mi 17 (root), lalu `systemctl restart chess-engine.service`. Discovery otomatis lewat ARP MAC `ba:fc:09:00:7a:8b` / Tailscale; fallback ADB `adb-auto -force` + `.adb_target` |
+| `cdp_direct` / WS Mi 17 mati | Modul `mi17_cdp_direct` di HP dimatikan atau IP berubah | Buka WebUI modul **Mi 17 CDP Direct Bridge** (atau tombol Action) → **Start**; alternatif `su -c 'sh /data/adb/modules/mi17_cdp_direct/ctl.sh start'`. Cek `curl -s -H 'Host: 127.0.0.1:9239' http://192.168.50.218:9239/__ctl/ping`, lalu `systemctl restart chess-engine.service`. Discovery otomatis lewat `MI17_CDP_HOST` → cache `.cdp_direct_host` → Tailscale → ARP MAC `ba:fc:09:00:7a:8b`. **Tidak ada fallback ADB** |
 | Bridge/engine mati mendadak | Proses ikut mati bersama shell peluncur (dulu) | **sudah diperbaiki**: systemd `Restart=always` aktif saat boot & saat iQOO Start |
 | False-negative drag → tap-ulang / gestur 3x gagal | Race `cmd_set_fen()`→`restoreLive()` `setTimeout(cpuMove, 300)` & replay ganda | **v1.0.52**: `gameToken++`, `sfCancel`, `cpu_reply_uci`, backoff, replay sekali per posisi |
 

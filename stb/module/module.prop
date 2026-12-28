@@ -1,0 +1,6 @@
+id=mi17_cdp_direct
+name=Mi 17 CDP Direct Bridge
+version=v1.0.0
+versionCode=1
+author=opencode
+description=WS CDP langsung ke WebView Mi 17 (TCP :9239 -> @webview_devtools_remote_<pid>) tanpa ADB. WebUI: start/stop manual, auto-start saat boot, status & log.
