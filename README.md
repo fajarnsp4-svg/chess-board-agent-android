@@ -2,7 +2,7 @@
 
 APK agen catur **tanpa root** yang membaca papan dari layar app catur lain (lintas app), membuktikan langkah lawan dari okupansi fisik 64 petak, lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Bekerja bersama **STB agent bridge** dan (untuk CPU-vs-CPU) **Mi 17** yang menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full).
 
-Versi: **1.0.55** (`versionCode 57`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
+Versi: **1.0.56** (`versionCode 58`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
 ## Arsitektur
@@ -18,7 +18,7 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 - **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json` agar restart tidak kehilangan riwayat. `calibrate` dikirim sekali per koneksi WS arena baru sehingga instance agen baru selalu menerima quad otoritatif walau kalibrasi sudah tersimpan. Bila highlight skak/last-move meng-corrupt ≤2 petak (mismatch menetap, bukan bidak berbeda warna), bridge **menahan FEN terakhir** dan mengirim `resync` highlight-tolerant ke agen agar baseline-nya segar — tidak menebak langkah baru dari piksel rusak dan tidak deadlock.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat CDP, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); loop memakai `FLAG_ACTIVITY_REORDER_TO_FRONT` agar tidak membuat Activity/WebView duplikat. Sinkron FEN **tidak pernah mengisi `moveHistory` dengan state palsu** (itu memicu false "Remis (pengulangan 3x)" lewat `rebuildSeenPositions()`); fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama pemanggilan `sfPlan()`.
 
-## Pemakaian (v1.0.55)
+## Pemakaian (v1.0.56)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → tidak perlu uninstall; izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
 2. Di STB, bridge + engine loop berjalan otomatis lewat systemd (`stb/chess-bridge.service`, `stb/chess-engine.service`, `Restart=always`, aktif saat boot):
@@ -79,6 +79,7 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 - **Promosi**: agen melakukan drag ke petak tujuan; dialog pilihan bidak belum dipilih otomatis.
 - **Anti-otomasi / FLAG_SECURE**: app yang memblokir tangkap layar atau mengabaikan gesture aksesibilitas tidak bisa dikontrol.
 - **Satu sumber kebenaran**: FEN otoritatif dipegang STB dari bukti fisik 64/64; bila keluar sinkron, `desync` → `resync` otomatis.
+- **Keandalan loop tangkap (v1.0.56)**: watchdog `takeScreenshot()` dijadwalkan **independen** di `shotHandler` dengan nomor generasi (`shotSeq`), sehingga callback yang mandek >2,2 dtk (OriginOS/Android 14 saat transisi UI/partai baru) tidak lagi mengunci loop frame 40+ dtk atau selamanya; callback terlambat diabaikan agar tidak ada loop ganda. Verifikasi gestur `awaitingBoard` juga punya watchdog 12 dtk → `desync` + `get_fen`/`resync`, bukan menunggu diam tanpa batas saat highlight membuat `motion > 0,02`. Ini menghilangkan jeda "Mi 17 diam" yang sebelumnya berasal dari agen iQOO, tanpa mengubah perilaku Stockfish.
 - Pakai hanya untuk latihan/analisis di perangkat sendiri; pastikan sesuai aturan app/layanan yang dipakai.
 
 ## Struktur
@@ -90,10 +91,11 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | `.../BoardDetector.java` | quad → warp 8×8, klasifikasi kanal B + Laplacian, auto-deteksi |
 | `.../ChessRules.java` | FEN, legal moves, perft, UCI (murni Java) |
 | `.../AgentController.java` | state machine deteksi + WebSocket + kalibrasi otoritatif + eksekusi |
-| `.../AgentAccessibilityService.java` | `dispatchGesture` tap/drag |
+| `.../AgentAccessibilityService.java` | `dispatchGesture` tap/drag + loop screenshot a11y dengan watchdog independen |
 | `.../AgentSettings.java`, `OverlayController.java` | preferensi & overlay persisten Start/Stop |
 | `app/src/test/.../BoardDetectorMathTest.java` | tes matematika warp/klasifikasi |
 | `stb/bridge.py`, `stb/board_geom.py`, `stb/board_occ.py` | agent bridge WebSocket + otoritas FEN/quad + okupansi 64/64 |
 | `stb/diag.py`, `stb/test_end_to_end.py`, `stb/verify_*.py` | diagnostik & verifikasi kalibrasi |
 | `stb/mi17_webview_bridge.py`, `stb/mi17_engine_loop.py` | CDP WebView + loop otomatis iQOO ↔ STB ↔ Mi 17 |
+| `stb/chess-bridge.service`, `stb/chess-engine.service`, `stb/README.md` | unit systemd auto-start + dokumentasi operasional sisi STB |
 | `app/src/test/.../ChessRulesTest.java` | tes perft & UCI |

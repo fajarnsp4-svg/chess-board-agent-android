@@ -21,18 +21,14 @@ public final class AgentAccessibilityService extends AccessibilityService {
     private static volatile String lastForegroundPkg = "";
     private static volatile boolean shotInFlight = false;
     private static volatile long shotInFlightSince = 0;
+    /** Generasi screenshot: membedakan callback/watchdog shot lama dari yang baru. */
+    private static volatile long shotSeq = 0;
+    private static final long SHOT_TIMEOUT_MS = 2200;
     private static final Runnable shotTask = new Runnable() {
         @Override public void run() {
             Handler h = shotHandler;
             if (h == null) return;
             AgentAccessibilityService s = instance;
-            // Watchdog: bila callback takeScreenshot tak pernah pulang,
-            // shotInFlight akan mengunci loop selamanya (agen "berhenti").
-            if (shotInFlight && SystemClock.elapsedRealtime() - shotInFlightSince > 2000) {
-                shotInFlight = false;
-                logShotError("callback mandek >2 dtk, loop diulang");
-            }
-            boolean scheduled = false;
             if (s != null && AgentController.isRunning() && !shotInFlight) {
                 long age = ScreenCaptureService.lastFrameAgeMs();
                 long now = SystemClock.elapsedRealtime();
@@ -41,16 +37,32 @@ public final class AgentAccessibilityService extends AccessibilityService {
                     AgentController.status("Frame layar mandek " + (age / 1000)
                             + " dtk; fallback aksesibilitas aktif");
                 }
+                final long seq = ++shotSeq;
                 shotInFlight = true;
-                shotInFlightSince = SystemClock.elapsedRealtime();
-                scheduled = true;
+                shotInFlightSince = now;
+                // Watchdog INDEPENDEN dijadwalkan di handler yang sama saat
+                // screenshot dikirim. Watchdog lama ada di DALAM shotTask,
+                // padahal shotTask baru dijadwalkan ulang oleh callback
+                // takeScreenshot → bila callback mandek (OriginOS/Android 14
+                // saat transisi UI / partai baru), watchdog tak pernah jalan
+                // dan loop frame mengunci diri 40+ dtk atau selamanya.
+                h.postDelayed(() -> {
+                    if (seq != shotSeq || !shotInFlight) return;
+                    shotInFlight = false;
+                    shotSeq++; // batalkan callback terlambat dari shot ini
+                    logShotError("callback mandek >2 dtk, loop diulang");
+                    Handler hh = shotHandler;
+                    if (hh != null) hh.postDelayed(shotTask, 300);
+                }, SHOT_TIMEOUT_MS);
                 s.takeFrame(() -> {
+                    if (seq != shotSeq) return; // sudah di-timeout; watchdog yang lanjutkan loop
                     shotInFlight = false;
                     Handler hh = shotHandler;
                     if (hh != null) hh.postDelayed(shotTask, 300);
                 });
+            } else if (!shotInFlight) {
+                h.postDelayed(this, 300);
             }
-            if (!scheduled) h.postDelayed(this, 300);
         }
     };
 
@@ -67,6 +79,8 @@ public final class AgentAccessibilityService extends AccessibilityService {
     }
 
     public static synchronized void stopCaptureLoop() {
+        shotSeq++; // batalkan watchdog & callback shot yang masih menggantung
+        shotInFlight = false;
         Handler h = shotHandler;
         if (h != null) h.removeCallbacksAndMessages(null);
         shotHandler = null;

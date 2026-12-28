@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.54";
+    public static final String APP_VERSION = "1.0.56";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -45,6 +45,9 @@ public final class AgentController {
     private volatile WebSocket ws;
     private volatile boolean running = false;
     private volatile boolean awaitingBoard = false; // menunggu papan sesuai state (setelah langkah)
+    /** Mulai menunggu verifikasi gestur; watchdog mencegah await tanpa batas saat motion > ambang. */
+    private long awaitingSince = 0;
+    private static final long AWAIT_BOARD_TIMEOUT_MS = 12000;
     private volatile String stbUrl;
     private volatile boolean whiteBottom = true;
     private volatile String agentSide = "b"; // sisi yang dimainkan pengguna/agen (bisa w atau b)
@@ -137,6 +140,7 @@ public final class AgentController {
                     ChessRules ref = ChessRules.fromFen(fen);
                     c.state = ref;
                     c.awaitingBoard = false;
+                    c.awaitingSince = 0;
                     c.pendingPlayMove = null;
                     c.playRetryStage = 0;
                 } catch (Throwable ignored) { }
@@ -527,6 +531,7 @@ public final class AgentController {
                 c.stableCount = 0;
                 c.state = ref;
                 c.awaitingBoard = false;
+                c.awaitingSince = 0;
             }
             c.autoCalRequest = false;
             String s = c.pendingSide;
@@ -822,6 +827,7 @@ public final class AgentController {
                                 } else {
                                     state = ChessRules.fromFen(fen);
                                     awaitingBoard = false;
+                                    awaitingSince = 0;
                                     pendingPlayMove = null;
                                     playRetryStage = 0;
                                     refreshBaseline();
@@ -928,6 +934,7 @@ public final class AgentController {
         pendingPlayMove = move;
         playRetryStage = 0;
         awaitingBoard = true;
+        awaitingSince = System.currentTimeMillis();
         stableCount = 0;
         stableCandidate = null;
         motionStable = 0;
@@ -1043,6 +1050,29 @@ public final class AgentController {
             for (float v : motionArr) motion = Math.max(motion, v);
 
             if (awaitingBoard) {
+                // Watchdog verifikasi gestur: bila highlight/animasi membuat
+                // motion selalu >0,02, cabang lama return diam tanpa batas
+                // (tak ada status/get_fen/desync) → Mi 17 menunggu FEN selamanya.
+                // Setelah 12 dtk tanpa bukti, akui gagal dan minta FEN otoritatif.
+                if (awaitingSince > 0
+                        && System.currentTimeMillis() - awaitingSince > AWAIT_BOARD_TIMEOUT_MS) {
+                    String uci = pendingPlayMove != null ? pendingPlayMove.uci() : "";
+                    awaitingBoard = false;
+                    awaitingSince = 0;
+                    pendingPlayMove = null;
+                    playRetryStage = 0;
+                    stableCandidate = null;
+                    stableCount = 0;
+                    motionStable = 0;
+                    lastSig = sig;
+                    lastOcc = occ;
+                    status("Verifikasi " + uci.toUpperCase() + " timeout "
+                            + (AWAIT_BOARD_TIMEOUT_MS / 1000) + " dtk; minta resync FEN dari STB");
+                    send("desync", "observed", uci);
+                    lastFenCheckAt = 0;
+                    requestAuthoritativeFen();
+                    return;
+                }
                 // Bukti 64/64 (langkah kita + opsional balasan legal) dievaluasi
                 // tiap frame, TANPA menunggu motion < 0.02: highlight/check pada
                 // papan iQOO membuat motion berdenyut >0,02 sehingga guard lama
@@ -1087,6 +1117,7 @@ public final class AgentController {
                             }
                             state = after;
                             awaitingBoard = false;
+                            awaitingSince = 0;
                             pendingPlayMove = null;
                             playRetryStage = 0;
                             lastSig = sig;
@@ -1131,6 +1162,7 @@ public final class AgentController {
                         return;
                     }
                     awaitingBoard = false;
+                    awaitingSince = 0;
                     pendingPlayMove = null;
                     playRetryStage = 0;
                     lastSig = sig;
