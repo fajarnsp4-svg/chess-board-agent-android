@@ -389,7 +389,7 @@ class UciEngine:
 class Bridge:
     def __init__(self, args):
         self.args = args
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.arena = None          # socket APK agen (pemain)
         self.engine_peer = None    # socket opsional peran engine
         self.state = {
@@ -411,6 +411,11 @@ class Bridge:
         self.last_play_placement = None
         self.last_play_ts = 0
         self.replay_sent = False
+        # Gerbang satu play in-flight (lihat _play_confirmed / send_play).
+        self.pending_play_uci = None
+        self.pending_play_ts = 0.0
+        self.pending_play_fen = None
+        self.play_confirmed_uci = None
         # Kirim calibrate sekali per koneksi WebSocket arena baru: instance agen
         # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
         # SharedPreferences-nya sudah menyimpan kalibrasi yang valid.
@@ -476,6 +481,13 @@ class Bridge:
         self.desync_count = 0
         self.ambiguous_key = None
         self.ambiguous_since = 0.0
+        # Gerbang satu play in-flight: play berikutnya dilarang sampai play
+        # sebelumnya dibuktikan mendarat 64/64 di papan fisik (kasus 01:55:53
+        # g8f6 + 01:55:56 e7e6 dua play bersamaan → agen putus).
+        self.pending_play_uci = None
+        self.pending_play_ts = 0.0
+        self.pending_play_fen = None
+        self.play_confirmed_uci = None
 
     def _set_hold(self, reason):
         if not self.hold:
@@ -492,6 +504,82 @@ class Bridge:
             if len(self.fen_history) > HISTORY_MAX:
                 del self.fen_history[:-HISTORY_MAX]
         self._save_state()
+
+    def _expected_after_play(self, uci):
+        """FEN yang diharapkan setelah `uci` dimainkan dari FEN otoritatif state."""
+        with self.lock:
+            f = self.state.get("fen") or ""
+        if not f:
+            return None
+        try:
+            b = chess.Board(f)
+            m = chess.Move.from_uci(uci)
+            if m not in b.legal_moves:
+                return None
+            b.push(m)
+            return b.fen()
+        except ValueError:
+            return None
+
+    def _play_confirmed(self):
+        """True bila tak ada play tertunda, atau play itu sudah dibuktikan 64/64.
+
+        Terima pula bila frame fisik sudah satu langkah lawan lebih maju dari
+        posisi setelah play (play mendarat, lalu lawan sempat bergerak). Batas
+        waktu 20 dtk mencegah deadlock permanen bila frame tak pernah tiba;
+        DESYNC/HOLD/resync menangani kegagalan gestur.
+        """
+        uci = self.pending_play_uci
+        if not uci:
+            return True
+        now = time.time()
+        if now - self.pending_play_ts > 20:
+            self.pending_play_uci = None
+            self.pending_play_fen = None
+            return True
+        if self.play_confirmed_uci == uci:
+            self.pending_play_uci = None
+            self.pending_play_fen = None
+            return True
+        expected = self.pending_play_fen
+        if not expected:
+            return False
+        obs = fresh_occupancy(self)
+        if obs is None:
+            return False
+        # Cek langsung terhadap basis `expected` (JANGAN authoritative_fen:
+        # itu menelusuri seluruh fen_history × 2 orientasi → ribuan board).
+        with self.lock:
+            vs = self.state.get("viewSide")
+        obs_eff = obs[::-1] if vs == "w" else obs
+        n, bad = fen_matches(expected, obs_eff)
+        confirmed = n == 64 or (n == 63 and single_color_flip(bad))
+        got_place = expected.split()[0]
+        if not confirmed:
+            # Satu ply lawan setelah play kita boleh (play mendarat, lawan
+            # sempat jalan). DILARANG menerima 2 ply: itu bukan konfirmasi
+            # play ini, melainkan posisi yang sudah bergeser tanpa bukti.
+            try:
+                b0 = chess.Board(expected)
+                obs_str = ''.join(obs_eff)
+                cands = []
+                for m in b0.legal_moves:
+                    b0.push(m)
+                    if board_occ.occupancy_str(b0) == obs_str:
+                        cands.append(b0.fen())
+                    b0.pop()
+                if len(cands) == 1:
+                    confirmed = True
+                    got_place = cands[0].split()[0]
+            except ValueError:
+                confirmed = False
+        if confirmed:
+            self.play_confirmed_uci = uci
+            self.pending_play_uci = None
+            self.pending_play_fen = None
+            print("[bridge] play %s terkonfirmasi papan fisik (%s)"
+                  % (uci, got_place), flush=True)
+        return confirmed
 
     def play_for(self, fen, source="opponent"):
         uci = None
@@ -515,6 +603,13 @@ class Bridge:
             self.broadcast({"type": "error", "message": reason})
 
     def send_play(self, uci, fen=None, source="external"):
+        # Dilarang mengirim play baru sebelum play sebelumnya terbukti mendarat
+        # 64/64 di papan fisik (kasus 01:55:53 g8f6 + 01:55:56 e7e6 → agen stop).
+        if not self._play_confirmed():
+            print("[bridge] play", uci,
+                  "DITAHAN: play", self.pending_play_uci,
+                  "belum terkonfirmasi 64/64", flush=True)
+            return False
         # state["fen"] HANYA diubah oleh authoritative_fen / POST /fen yang
         # dibuktikan okupansi fisik 64/64 — bukan oleh balasan engine/HTTP.
         with self.lock:
@@ -526,9 +621,19 @@ class Bridge:
             target = self.arena
         if target is None:
             print("[bridge] belum ada agen arena terhubung; play", uci, "disimpan", flush=True)
-            return
-        send_text(target, {"type": "play", "uci": uci})
+            return False
+        try:
+            send_text(target, {"type": "play", "uci": uci})
+        except Exception as e:
+            print("[bridge] gagal kirim play", uci, ":", e, flush=True)
+            return False
+        with self.lock:
+            self.pending_play_uci = uci
+            self.pending_play_ts = time.time()
+            self.pending_play_fen = self._expected_after_play(uci)
+            self.play_confirmed_uci = None
         print("[bridge] -> play", uci, "(from", source + ")", flush=True)
+        return True
 
     def broadcast(self, obj):
         with self.lock:
@@ -1001,26 +1106,52 @@ class Bridge:
                 except ValueError:
                     expected = None
             fen = self.authoritative_fen(claimed_opp, "opponent_move")
+            if fen and expected and fen.split()[0] != expected.split()[0]:
+                # Frame fisik membuktikan langkah LAIN dari klaim agen (kasus
+                # 01:55:51: klaim c2c3, fisik c2c4). Uci klaim DILARANG masuk
+                # state; adopsi bukti fisik + uci asli bila transisi unik.
+                real_uci = None
+                try:
+                    b_prev = chess.Board(prev)
+                    for m in b_prev.legal_moves:
+                        b_prev.push(m)
+                        if b_prev.board_fen() == fen.split()[0]:
+                            real_uci = m.uci()
+                            b_prev.pop()
+                            break
+                        b_prev.pop()
+                except ValueError:
+                    pass
+                print("[bridge] lawan", uci,
+                      "DITOLAK: frame fisik membuktikan",
+                      real_uci or "posisi lain", fen.split()[0], flush=True)
+                if real_uci:
+                    with self.lock:
+                        self.state["last_opponent"] = real_uci
+                        self.state["fen"] = fen
+                    print("[bridge] lawan (bukti fisik):", real_uci,
+                          "fen:", fen, flush=True)
+                    self.play_for(fen, "opponent_move:frame")
+                return
             if expected and (not fen or fen.split()[0] == prev.split()[0]):
-                cf = (claimed_opp or "").split()
-                ef = expected.split()
-                if len(cf) >= 3 and cf[:3] == ef[:3]:
-                    fen = expected
-                    print("[bridge] opponent_move", uci,
-                          "diterima dari klaim agen 64/64 = prev+uci (frame STB basi)",
-                          flush=True)
+                # Frame STB masih membuktikan posisi SEBELUM langkah (cache basi).
+                # Klaim agen 64/64 TIDAK boleh menimpa bukti fisik: kasus
+                # 01:55:51 c2c3 diterima dari klaim padahal papan fisik sudah
+                # c2c4 → g8f6 & e7e6 dua play in-flight → agen putus. Wajib
+                # frame fisik baru yang membuktikan prev + uci.
+                obs2 = fresh_occupancy(self, timeout=0.7)
+                recheck = (self.authoritative_fen(None, "opponent_move:frame-baru",
+                                                  obs=obs2)
+                           if obs2 is not None else None)
+                if recheck and recheck.split()[0] == expected.split()[0]:
+                    fen = recheck
+                    print("[bridge] lawan", uci,
+                          "dibuktikan frame fisik baru", fen.split()[0], flush=True)
                 else:
-                    obs2 = fresh_occupancy(self, timeout=0.7)
-                    recheck = (self.authoritative_fen(None, "opponent_move:frame-baru",
-                                                      obs=obs2)
-                               if obs2 is not None else None)
-                    if recheck and recheck.split()[0] == expected.split()[0]:
-                        fen = recheck
-                    else:
-                        print("[bridge] lawan", uci,
-                              "DITOLAK (frame belum membuktikan langkah; FEN ditahan)",
-                              flush=True)
-                        return
+                    print("[bridge] lawan", uci,
+                          "DITOLAK (frame belum membuktikan langkah; FEN ditahan)",
+                          flush=True)
+                    return
             if not fen:
                 if self.mismatch_persists(fresh_occupancy(self)):
                     print("[bridge] lawan", uci, "DITOLAK (mismatch menetap); minta resync", flush=True)
@@ -1083,6 +1214,10 @@ class Bridge:
                 if fen:
                     with self.lock:
                         self.state["fen"] = fen
+                    if obj.get("uci") == self.pending_play_uci:
+                        self.play_confirmed_uci = obj["uci"]
+                        self.pending_play_uci = None
+                        self.pending_play_fen = None
                 elif self.mismatch_persists(fresh_occupancy(self)):
                     self.request_resync(sock)
             msg = obj.get("message") or ""
@@ -1157,12 +1292,16 @@ class Handler(socketserver.BaseRequestHandler):
                     body += recv_exact(sock, length - len(body))
                 obj = json.loads(body.decode("utf-8") or "{}")
                 uci = obj.get("uci")
+                sent = False
+                held = False
                 if uci:
                     # FEN dari caller eksternal (mis. WebView Mi 17) TIDAK boleh
                     # menimpa state otoritatif iQOO; satu-satunya pembaruan FEN
                     # lewat bukti okupansi fisik 64/64.
-                    self.server.bridge.send_play(uci, None, "http")
-                resp = json.dumps({"ok": bool(uci)}).encode()
+                    before = self.server.bridge.pending_play_uci
+                    sent = bool(self.server.bridge.send_play(uci, None, "http"))
+                    held = bool(uci == before and not sent)
+                resp = json.dumps({"ok": sent, "held": held}).encode()
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(resp)}\r\n\r\n".encode() + resp)
                 return

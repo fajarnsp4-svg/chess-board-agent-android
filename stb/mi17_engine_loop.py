@@ -91,6 +91,18 @@ def post_play(base, uci, fen=None):
         return json.loads(r.read().decode())
 
 
+def post_play_pending(base, uci, fen=None, tries=1):
+    """Kirim play; bila bridge menahan (play lama belum 64/64), retry ~1 dtk.
+
+    Jangan menghabiskan kuota 3 percobaan gestur untuk penahanan satu play
+    in-flight: beda kasus dengan gestur yang gagal mengubah papan.
+    """
+    res = post_play(base, uci, fen)
+    if isinstance(res, dict) and res.get("held"):
+        return time.time() - 17, tries, True
+    return time.time(), tries, False
+
+
 def current_focus(direct):
     return ctl_fg(direct.split(":")[0])
 
@@ -277,10 +289,11 @@ def main():
                     continue
                 now_st = get_state(base)
                 if same_position(now_st.get("fen"), fen):
-                    post_play(base, bm)
-                    pending_play = (placement, bm, time.time(), tries + 1)
-                    print("[engine-loop] ulang play %s (percobaan %d/3)"
-                          % (bm, tries + 1), flush=True)
+                    ts, nt, held = post_play_pending(base, bm, tries=tries + 1)
+                    pending_play = (placement, bm, ts, nt)
+                    if not held:
+                        print("[engine-loop] ulang play %s (percobaan %d/3)"
+                              % (bm, nt), flush=True)
                 time.sleep(0.35)
                 continue
 
@@ -346,11 +359,12 @@ def main():
                                 if (auto_uci
                                         and cur.get("lastRecordedMover") == cur.get("cpuSide")
                                         and cur.get("lastRecordedUci") == auto_uci):
-                                    post_play(base, auto_uci)
-                                    pending_play = (placement, auto_uci,
-                                                    time.time(), 1)
-                                    print("[engine-loop] pembuka CPU -> play %s"
-                                          % auto_uci, flush=True)
+                                    ts, nt, held = post_play_pending(
+                                        base, auto_uci, tries=1)
+                                    pending_play = (placement, auto_uci, ts, nt)
+                                    if not held:
+                                        print("[engine-loop] pembuka CPU -> play %s"
+                                              % auto_uci, flush=True)
                                     break
                                 time.sleep(0.25)
                         continue
@@ -377,11 +391,13 @@ def main():
                         if auto_uci:
                             now_st = get_state(base)
                             if same_position(now_st.get("fen"), fen):
-                                post_play(base, auto_uci)
-                                pending_play = (placement, auto_uci, time.time(), 1)
-                                print("[engine-loop] WebView sudah memainkan CPU %s "
-                                      "sebelum sinkron -> play (FEN %s)"
-                                      % (auto_uci, cur["fen"]), flush=True)
+                                ts, nt, held = post_play_pending(
+                                    base, auto_uci, tries=1)
+                                pending_play = (placement, auto_uci, ts, nt)
+                                if not held:
+                                    print("[engine-loop] WebView sudah memainkan CPU %s "
+                                          "sebelum sinkron -> play (FEN %s)"
+                                          % (auto_uci, cur["fen"]), flush=True)
                             synced = True
                             break
                         if activity_count(direct, PKG) > 1:
@@ -459,10 +475,11 @@ def main():
                         now_st = get_state(base)
                         if (same_position(now_st.get("fen"), fen)
                                 and same_position(out.get("fen"), exp.fen())):
-                            post_play(base, bm)
-                            pending_play = (placement, bm, time.time(), 1)
-                            print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
-                                  % (bm, out.get("fen")), flush=True)
+                            ts, nt, held = post_play_pending(base, bm, tries=1)
+                            pending_play = (placement, bm, ts, nt)
+                            if not held:
+                                print("[engine-loop] CPU (giliran agen) -> play %s (FEN %s)"
+                                      % (bm, out.get("fen")), flush=True)
                         else:
                             print("[engine-loop] bestmove %s tak sah: WebView %s, "
                                   "diharapkan %s, bridge %s"
