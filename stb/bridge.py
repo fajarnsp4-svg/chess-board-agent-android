@@ -1490,6 +1490,14 @@ class Handler(socketserver.BaseRequestHandler):
                     arena = b.arena
                     if ok:
                         b.state["side"] = side
+                        # Reset side/start-stop manual: buang play in-flight lama.
+                        b.pending_play_uci = None
+                        b.pending_play_ts = 0.0
+                        b.pending_play_fen = None
+                        b.play_confirmed_uci = None
+                        b.last_play_placement = None
+                        b.last_play_ts = 0
+                        b.replay_sent = False
                 if ok and arena is not None:
                     try:
                         # viewSide = orientasi otoritatif terakhir (bukti fisik
@@ -1653,11 +1661,21 @@ class Handler(socketserver.BaseRequestHandler):
                     self.server.bridge.handle_json(sock, role, obj)
             finally:
                 with self.server.bridge.lock:
-                    self.server.bridge.state["clients"] -= 1
-                    if self.server.bridge.arena is sock:
-                        self.server.bridge.arena = None
-                    if self.server.bridge.engine_peer is sock:
-                        self.server.bridge.engine_peer = None
+                    b = self.server.bridge
+                    b.state["clients"] -= 1
+                    if b.arena is sock:
+                        b.arena = None
+                        # Bersihkan play in-flight saat agen putus/start-stop agar retry
+                        # lama tidak mengunci atau bocor ke sesi/partai berikutnya.
+                        b.pending_play_uci = None
+                        b.pending_play_ts = 0.0
+                        b.pending_play_fen = None
+                        b.play_confirmed_uci = None
+                        b.last_play_placement = None
+                        b.last_play_ts = 0
+                        b.replay_sent = False
+                    if b.engine_peer is sock:
+                        b.engine_peer = None
         except (EOFError, OSError, ConnectionResetError):
             pass
 

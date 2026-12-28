@@ -228,6 +228,12 @@ def main():
                     print("[engine-loop] agen iQOO putus; loop tidur (Mi 17 tak diganggu)",
                           flush=True)
                     active_logged = False
+                drop_cdp()
+                configured_side = None
+                last_opponent = None
+                pending_play = None
+                paused_fen = None
+                search_for = None
                 time.sleep(0.5)
                 continue
             if not active_logged:
@@ -321,6 +327,9 @@ def main():
                         # sinkronkan FEN otoritatif pada blok di bawah.
                         configured_side = side
                         last_opponent = None
+                        pending_play = None
+                        paused_fen = None
+                        search_for = None
                         print("[engine-loop] sisi WebView sudah %s; lewati resetGame, "
                               "sinkron FEN saja (WebView %s, bridge %s)"
                               % (webview_side, cur0["fen"], fen), flush=True)
@@ -329,6 +338,9 @@ def main():
                                                    view_side or side))
                         configured_side = side
                         last_opponent = None
+                        pending_play = None
+                        paused_fen = None
+                        search_for = None
                         print("[engine-loop] setup sisi agen=%s -> WebView playerSide=%s (%s)"
                               % (side, webview_side, res), flush=True)
                         # Bila agen jadi Putih (CPU WebView = Hitam, cpuSide=w),
