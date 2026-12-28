@@ -31,6 +31,7 @@
 | CPU mikir ~4 dtk lalu berhenti / stuck 62–64 | Floating/freeform window → `topResumedActivity` menyesatkan → `onPause()` `sfCancel()`; `cmd_set_fen` mengosongkan `moveHistory` → selalu `opening:true` | **sudah diperbaiki**: `--windowingMode 1`, `foreground_ok` via `mCurrentFocus`, `__fenPly` |
 | Mismatch 62/64 persisten (mis. `d3:B/.`, `d2:./W`) | Highlight skak merusak ≤2 petak | **sudah diperbaiki**: `tolerant_hold()` tahan FEN + `resync` highlight-tolerant, tidak menebak |
 | Frame 60–63/64 sesaat (`a7:W/B`, bidak meluncur) | Animasi belum selesai | Ditolak sengaja (`0 kandidat FEN`, `resync ditahan`); tunggu frame 64/64 |
+| `hold:true` di `/state`, log `HOLD: okupansi toleran ...` / `gestur ... gagal 2 kali` | Bidak benar-benar hilang (mis. 19:50 ratu putih g3 lenyap saat drag Qxg6, 63/64 `g3:./W` menetap) atau DESYNC berulang → bridge berhenti memaksa FEN basi, engine loop pause | **Tidak perlu restart service**: mulai **partai baru** di iQOO (bukti 64/64 baru melepaskan HOLD otomatis). Jangan tekan Start ulang pada posisi lama yang sudah rusak |
 | `clients:0`, `agent:false` | Agen iQOO Stop / WS putus | Normal: engine loop tidur; tekan Start agen (atau cek `WS putus` + jaringan) |
 | ADB Mi 17 hilang | Port wireless dinamis berubah | `systemctl restart chess-engine.service` (`adb-auto -force`), cek `.adb_target` |
 | Bridge/engine mati mendadak | Proses ikut mati bersama shell peluncur (dulu) | **sudah diperbaiki**: systemd `Restart=always` aktif saat boot & saat iQOO Start |

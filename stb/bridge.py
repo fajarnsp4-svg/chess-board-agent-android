@@ -45,6 +45,17 @@ GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # pada jalur recovery toleran (lihat fen_tolerant_ok). Bukan pelonggaran
 # tebakan: 62+ petak lain tetap harus cocok 100% + transisi legal unik.
 HIGHLIGHT_MAX_BAD = 2
+# Batas usia pola recovery toleran (highlight ≤2 petak). Bila okupansi toleran
+# yang SAMA tak pernah kembali ke bukti 64/64 lebih lama dari ini, itu bukan
+# highlight sesaat melainkan bidak benar-benar hilang (kasus 19:50: ratu putih
+# g3 lenyap saat drag Qxg6 terputus, g6 masih ratu hitam → 63/64 g3:./W yang
+# menetap). Tanpa batas ini tolerant_hold menahan FEN basi selamanya, resync
+# FEN yang sama berulang, dan agen/engine loop mengunci diri.
+TOLERANT_HOLD_MAX_S = 6.0
+# DESYNC berulang untuk gestur/posisi yang sama tanpa bukti 64/64 di antaranya
+# = drag gagal berulang, bukan transient animasi.
+DESYNC_RETRY_LIMIT = 2
+DESYNC_WINDOW_S = 30.0
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
@@ -373,6 +384,14 @@ class Bridge:
         # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
         # SharedPreferences-nya sudah menyimpan kalibrasi yang valid.
         self.calibrate_sent_socket = None
+        # State HOLD / recovery toleran: lihat TOLERANT_HOLD_MAX_S.
+        self.tolerant_key = None
+        self.tolerant_since = 0.0
+        self.hold = False
+        self.hold_reason = ""
+        self.desync_uci = None
+        self.desync_ts = 0.0
+        self.desync_count = 0
         self.uci = None
         if args.sf or (args.adb and args.sf_remote):
             if args.adb:
@@ -410,6 +429,22 @@ class Bridge:
             os.replace(tmp, STATE_PATH)
         except Exception as e:
             print("[bridge] gagal simpan state:", e, flush=True)
+
+    def _clear_hold(self):
+        """Bukti fisik 64/64 baru masuk: lepaskan HOLD & reset hitungan desync."""
+        self.tolerant_key = None
+        self.tolerant_since = 0.0
+        self.hold = False
+        self.hold_reason = ""
+        self.desync_uci = None
+        self.desync_ts = 0.0
+        self.desync_count = 0
+
+    def _set_hold(self, reason):
+        if not self.hold:
+            print("[bridge] HOLD: " + reason, flush=True)
+        self.hold = True
+        self.hold_reason = reason
 
     def _remember_fen(self, fen):
         """Catat FEN otoritatif (bukti fisik 64/64) sebagai basis recovery."""
@@ -469,6 +504,10 @@ class Bridge:
             side = self.state.get("side")
             target = sock or self.arena
         if target is None:
+            return
+        if self.hold:
+            print("[bridge] resync ditahan: HOLD aktif (%s)" % self.hold_reason,
+                  flush=True)
             return
         if not fen:
             print("[bridge] resync ditahan: belum ada FEN otoritatif (bukti 64/64)",
@@ -592,11 +631,29 @@ class Bridge:
                                (64 - len(bad_h), ",".join(bad_h)))
                     tol.append((vs, obs_eff, (fen_h, proof_h)))
             if len(tol) == 1:
+                vs_t, obs_t, (fen_h, _proof_h) = tol[0]
+                bad_h = fen_matches(fen_h, obs_t)[1]
+                key = (prev.split()[0] if prev else "", vs_t, tuple(sorted(bad_h)))
+                now = time.time()
+                if key != self.tolerant_key:
+                    self.tolerant_key = key
+                    self.tolerant_since = now
+                if self.hold:
+                    # HOLD belum dilepaskan bukti 64/64 baru: jangan keluarkan
+                    # tolerant_hold/FEN basi lagi.
+                    return None
+                if now - self.tolerant_since > TOLERANT_HOLD_MAX_S:
+                    self._set_hold("okupansi toleran %s menetap %.0f dtk pada %s; "
+                                   "FEN tak lagi dipaksa (butuh bukti 64/64 / partai baru)"
+                                   % (",".join(bad_h), now - self.tolerant_since, fen_h))
+                    return None
                 variants = tol
                 tolerant = True
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
             self.mismatch_streak = 0
+            if not tolerant:
+                self._clear_hold()
             with self.lock:
                 old_side = self.state.get("side")
                 self.state["viewSide"] = vs
@@ -791,20 +848,29 @@ class Bridge:
             self.play_for(fen, "opponent_move")
         elif typ == "desync":
             now = time.time()
+            uci_seen = obj.get("observed") or ""
             with self.lock:
                 fen = self.state["fen"] or ""
                 if now - getattr(self, "last_resync_ts", 0) < 2 and fen == getattr(self, "last_resync_fen", None):
                     return
                 self.last_resync_ts = now
                 self.last_resync_fen = fen
-            print("[bridge] DESYNC dari agen: observed=", obj.get("observed"), flush=True)
-            if fen:
-                msg = {"type": "resync", "fen": fen}
-                if self.state.get("side") in ("w", "b"):
-                    msg["side"] = self.state["side"]
-                send_text(sock, msg)
-            else:
-                print("[bridge] DESYNC ditahan: belum ada FEN otoritatif", flush=True)
+                if uci_seen and uci_seen == self.desync_uci \
+                        and 0 < now - self.desync_ts <= DESYNC_WINDOW_S:
+                    self.desync_count += 1
+                else:
+                    self.desync_uci = uci_seen
+                    self.desync_ts = now
+                    self.desync_count = 1
+                self.desync_ts = now
+                if self.desync_count >= DESYNC_RETRY_LIMIT and not self.hold:
+                    self._set_hold("gestur %s gagal %d kali pada posisi yang sama (%s); "
+                                   "hentikan resync/retry, tunggu bukti 64/64 atau partai baru"
+                                   % (uci_seen.upper(), self.desync_count, fen))
+            print("[bridge] DESYNC dari agen: observed=", uci_seen, flush=True)
+            # Lewati request_resync() (bukan resync buta): gate 64/64 + HOLD
+            # mencegah mengirim FEN basi ke agen saat bidak benar-benar hilang.
+            self.request_resync(sock)
         elif typ == "bestmove" and sock is self.engine_peer:
             uci = obj.get("uci")
             if uci:
@@ -817,8 +883,9 @@ class Bridge:
             elif fen:
                 # Kirim resync (bukan fen pasif) agar agen v1.0.45 menerima
                 # FEN otoritatif, sementara agen lama tetap memprosesnya.
-                send_text(sock, {"type": "resync", "fen": fen})
-                if self.state.get("side") in ("w", "b"):
+                # Tetap lewat gerbang 64/64 + HOLD di request_resync().
+                self.request_resync(sock)
+                if not self.hold and self.state.get("side") in ("w", "b"):
                     send_text(sock, {"type": "side", "side": self.state["side"]})
             else:
                 send_text(sock, {"type": "fen", "fen": ""})
@@ -871,6 +938,9 @@ class Handler(socketserver.BaseRequestHandler):
                 with self.server.bridge.lock:
                     snap = dict(self.server.bridge.state)
                     snap["agent"] = self.server.bridge.arena is not None
+                    if self.server.bridge.hold:
+                        snap["hold"] = True
+                        snap["hold_reason"] = self.server.bridge.hold_reason
                 body = json.dumps(snap).encode()
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)

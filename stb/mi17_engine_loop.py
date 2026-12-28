@@ -248,6 +248,7 @@ def main():
     search_for = None  # posisi yang cpuMove() sudah dipanggil (jangan restart search)
     sync_pause_until = 0.0  # backoff bila sinkron FEN benar-benar gagal
     active_logged = False
+    hold_logged = False
     try:
         while True:
             if time.time() < sync_pause_until:
@@ -274,6 +275,21 @@ def main():
                 print("[engine-loop] agen iQOO terhubung; engine loop aktif", flush=True)
                 active_logged = True
 
+            # HOLD dari bridge: okupansi fisik menetap tak terbukti 64/64
+            # (mis. ratu putih lenyap dari g3 saat drag Qxg6 terputus, 63/64
+            # g3:./W) atau DESYNC berulang pada gestur yang sama. Jangan
+            # mengirim ulang play apalagi menyentuh ADB/CDP Mi 17; tunggu
+            # bukti 64/64 / partai baru yang melepaskan HOLD di authoritative_fen.
+            if st.get("hold"):
+                if not hold_logged:
+                    print("[engine-loop] HOLD dari bridge; pause tanpa retry play: %s"
+                          % st.get("hold_reason", ""), flush=True)
+                    hold_logged = True
+                pending_play = None
+                time.sleep(1)
+                continue
+            hold_logged = False
+
             side = st.get("side")
             view_side = st.get("viewSide")
             fen = st.get("fen")
@@ -297,6 +313,10 @@ def main():
             # Sudah ada bestmove untuk posisi ini: tunggu hasil gestur, atau
             # ulangi kirim maksimal 3 kali dengan jeda; jangan jalankan Stockfish lagi.
             if pending_play and pending_play[0] == placement:
+                if st.get("hold"):
+                    pending_play = None
+                    time.sleep(0.5)
+                    continue
                 _, bm, ts, tries = pending_play
                 if time.time() - ts < 18:
                     time.sleep(0.35)
