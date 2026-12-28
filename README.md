@@ -16,17 +16,17 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
 - **iQOO (non-root, tanpa ADB)**: agen mengubah 4 sudut papan (quad otoritatif dari STB) ke grid 8×8, membaca okupansi deterministik 64/64 memakai kanal B + Laplacian (identik dengan `BoardDetector.occFromBlue`), lalu mencocokkan papan teramati ke **satu langkah legal** dari FEN. Rokade, en passant, dan promosi terwakili otomatis; tidak bergantung pada OCR atau animasi.
 - **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json` agar restart tidak kehilangan riwayat. `calibrate` dikirim sekali per koneksi WS arena baru sehingga instance agen baru selalu menerima quad otoritatif walau kalibrasi sudah tersimpan. Bila highlight skak/last-move meng-corrupt ≤2 petak (mismatch menetap, bukan bidak berbeda warna), bridge **menahan FEN terakhir** dan mengirim `resync` highlight-tolerant ke agen agar baseline-nya segar — tidak menebak langkah baru dari piksel rusak dan tidak deadlock.
-- **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat CDP, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); loop memakai `FLAG_ACTIVITY_REORDER_TO_FRONT` agar tidak membuat Activity/WebView duplikat.
+- **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat CDP, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); loop memakai `FLAG_ACTIVITY_REORDER_TO_FRONT` agar tidak membuat Activity/WebView duplikat. Sinkron FEN **tidak pernah mengisi `moveHistory` dengan state palsu** (itu memicu false "Remis (pengulangan 3x)" lewat `rebuildSeenPositions()`); fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama pemanggilan `sfPlan()`.
 
 ## Pemakaian (v1.0.55)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → tidak perlu uninstall; izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
-2. Di STB, jalankan bridge + engine loop:
+2. Di STB, bridge + engine loop berjalan otomatis lewat systemd (`stb/chess-bridge.service`, `stb/chess-engine.service`, `Restart=always`, aktif saat boot):
    ```sh
-   cd /root/opencode/chess-agent
-   python3 -u bridge.py --external
-   python3 -u mi17_engine_loop.py --bridge http://127.0.0.1:8765
+   systemctl status chess-bridge.service chess-engine.service
    ```
+   Engine loop **tidur** (`GET /state` → `"agent": false`) selama agen iQOO belum terhubung, sehingga tidak menarik `com.fajar.catur` ke foreground / mengganggu Mi 17. Begitu tombol **Start agen** di iQOO ditekan (WS `hello` → `"agent": true`), loop langsung aktif tanpa start manual; kalau proses mati, systemd menyalakan ulang dalam 2–3 dtk. `chess-engine.service` juga menjalankan `adb-auto -force` sebelum start untuk memastikan ADB wireless Mi 17 tersambung.
+   Untuk menjalankan manual (debug): `cd /root/opencode/chess-agent && python3 -u bridge.py --external` lalu `python3 -u mi17_engine_loop.py --bridge http://127.0.0.1:8765`.
    Bridge juga mendukung Stockfish lokal (`--sf /path/stockfish --threads 1 --hash 32 --movetime 2000`) atau engine UCI di Mi 17 (`--adb <target> --sf-remote /data/local/tmp/stockfish`), serta `ws://.../ws?role=engine` untuk bestmove eksternal.
 3. Di APK agen:
    - **1. Beri izin (Aksesibilitas + Overlay)**, isi alamat STB (`ws://192.168.50.106:8765/ws`) dan sisi agen bila perlu.

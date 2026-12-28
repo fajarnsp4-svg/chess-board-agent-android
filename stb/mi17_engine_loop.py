@@ -243,6 +243,7 @@ def main():
     paused_fen = None  # posisi yang gesturnya gagal 3x → berhenti, tak loop
     search_for = None  # posisi yang cpuMove() sudah dipanggil (jangan restart search)
     sync_pause_until = 0.0  # backoff bila sinkron FEN benar-benar gagal
+    active_logged = False
     try:
         while True:
             if time.time() < sync_pause_until:
@@ -254,6 +255,20 @@ def main():
                 print("[engine-loop] bridge belum siap:", e, flush=True)
                 time.sleep(1)
                 continue
+
+            # Engine loop hanya menyentuh ADB/CDP Mi 17 saat agen iQOO benar-
+            # benar terhubung (tombol Start). Saat agen mati, loop tidur agar
+            # tidak menarik com.fajar.catur ke foreground / mengganggu Mi 17.
+            if not st.get("agent"):
+                if active_logged:
+                    print("[engine-loop] agen iQOO putus; loop tidur (Mi 17 tak diganggu)",
+                          flush=True)
+                    active_logged = False
+                time.sleep(0.5)
+                continue
+            if not active_logged:
+                print("[engine-loop] agen iQOO terhubung; engine loop aktif", flush=True)
+                active_logged = True
 
             side = st.get("side")
             view_side = st.get("viewSide")

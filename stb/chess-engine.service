@@ -1,0 +1,17 @@
+[Unit]
+Description=Chess Board Agent Mi 17 engine loop (CDP + Stockfish)
+After=network-online.target chess-bridge.service
+Wants=network-online.target
+Requires=chess-bridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=/root/opencode/chess-agent
+ExecStartPre=-/usr/local/bin/adb-auto -force
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 -u /root/opencode/chess-agent/mi17_engine_loop.py --bridge http://127.0.0.1:8765 >> /root/opencode/chess-agent/engine_loop.log 2>&1'
+Restart=always
+RestartSec=3
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

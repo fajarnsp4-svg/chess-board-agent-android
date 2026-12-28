@@ -1,0 +1,15 @@
+[Unit]
+Description=Chess Board Agent STB bridge (otoritas FEN :8765)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/opencode/chess-agent
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 -u /root/opencode/chess-agent/bridge.py --external >> /root/opencode/chess-agent/bridge.log 2>&1'
+Restart=always
+RestartSec=2
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

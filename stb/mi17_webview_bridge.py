@@ -220,6 +220,7 @@ def cmd_setup(c, side):
     if side not in ("w", "b"):
         raise ValueError("side harus w atau b")
     return c.eval("""(()=>{
+      window.__fenPly = 0;  // partai baru: profil pembukaan dihitung dari 0
       const sel=document.getElementById('side');
       if(sel){ sel.value='%s'; sel.dispatchEvent(new Event('change',{bubbles:true})); }
       else { playerSide='%s'; cpuSide=playerSide==='w'?'b':'w'; viewSide=playerSide; resetGame(); }
@@ -258,24 +259,19 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
     cpu_side = "b" if player_side == "w" else "w"
     vs = view_side or player_side
     # sfPlan() di index.html memakai moveHistory.length < 6 untuk memilih
-    # profil opening 6 langkah pertama. Karena sinkron FEN dari iQOO wajib
-    # mengosongkan riwayat partai lama (caturGames), panjang moveHistory
-    # harus dipulihkan dari fullmove_number; kalau tidak, setiap posisi
-    # dianggap "opening" selamanya (ponder 5 dtk, minThinkMs 600) walau
-    # sudah langkah ke-20+. Isi placeholder state saat ini cukup karena
-    # engine-loop tidak memakai undo; hanya panjangnya yang relevan.
+    # profil opening 6 langkah pertama. Sinkron FEN dari iQOO TIDAK boleh
+    # mengisi moveHistory dengan state palsu: restoreLive() → restoreState() →
+    # rebuildSeenPositions() akan menghitung posisi yang sama berkali-kali
+    # dan menyatakan "Remis (pengulangan 3x)" (gameOver=true → Stockfish &
+    # pondering berhenti). Jadi moveHistory tetap jujur (kosong), sedangkan
+    # jumlah ply dari fullmove_number disimpan di window.__fenPly dan
+    # dipakai sementara HANYA di dalam sfPlan() lewat wrapper di bawah.
     plies = min(12, (b.fullmove_number - 1) * 2 + (0 if b.turn == chess.WHITE else 1))
     st_turn = "w" if b.turn else "b"
     castling = {"wK": b.has_kingside_castling_rights(chess.WHITE),
                 "wQ": b.has_queenside_castling_rights(chess.WHITE),
                 "bK": b.has_kingside_castling_rights(chess.BLACK),
                 "bQ": b.has_queenside_castling_rights(chess.BLACK)}
-    placeholder = {
-        "board": rows, "turn": st_turn, "castling": castling, "ep": ep,
-        "halfmove": b.halfmove_clock, "fullmove": b.fullmove_number,
-        "lastMove": None, "prevCpuMove": None, "gameOver": b.is_game_over(),
-        "moveList": [],
-    }
     st = {
         "board": rows,
         "turn": st_turn,
@@ -287,13 +283,26 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
         "prevCpuMove": None,
         "gameOver": b.is_game_over(),
         "moveList": [],
-        "moveHistory": [placeholder] * plies,
+        "moveHistory": [],
         "playerSide": player_side,
         "cpuSide": cpu_side,
         "viewSide": vs,
         "sideSel": player_side,
     }
     out = json.loads(c.eval("""(()=>{
+      // Fase partai (ply) berasal dari FEN otoritatif, BUKAN dari state palsu:
+      // sfPlan() hanya membaca moveHistory.length, jadi pinjam panjangnya
+      // sementara selama pemanggilan sfPlan() lalu kembalikan segera.
+      window.__fenPly = %d;
+      if(!window.__sfPlanWrapped && typeof sfPlan==='function'){
+        const _sfPlanOrig = sfPlan;
+        sfPlan = function(){
+          const saved = moveHistory;
+          if(saved.length < window.__fenPly) moveHistory = new Array(window.__fenPly);
+          try { return _sfPlanOrig(); } finally { moveHistory = saved; }
+        };
+        window.__sfPlanWrapped = true;
+      }
       // Batalkan pencarian Stockfish yang masih berjalan pada posisi lama.
       // Tanpa gameToken++ bestmove basi bisa menimpa FEN baru beberapa detik
       // kemudian (papan Mi17 tampak 'mundur'/beku).
@@ -316,7 +325,7 @@ def cmd_set_fen(c, fen, player_side, view_side=None):
       if(typeof sfCancel==='function') sfCancel();
       if(typeof stopPonderTicker==='function') stopPonderTicker();
       return JSON.stringify({ok, fen: boardToFen(), playerSide, cpuSide, viewSide});
-    })()""" % json.dumps(json.dumps(st))))
+    })()""" % (plies, json.dumps(json.dumps(st)))))
     if not out.get("ok") or out.get("fen") != fen:
         raise RuntimeError("restoreLive gagal/salah FEN: %s (target %s)" % (out, fen))
     return cmd_state(c)

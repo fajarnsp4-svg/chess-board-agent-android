@@ -868,7 +868,10 @@ class Handler(socketserver.BaseRequestHandler):
                              + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
                 return
             if req.startswith("GET /state HTTP"):
-                body = json.dumps(self.server.bridge.state).encode()
+                with self.server.bridge.lock:
+                    snap = dict(self.server.bridge.state)
+                    snap["agent"] = self.server.bridge.arena is not None
+                body = json.dumps(snap).encode()
                 sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
                 return
