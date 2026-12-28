@@ -179,7 +179,7 @@ def ensure_foreground(target, pkg, reset_cdp=None):
               % (n, pkg), flush=True)
         adb(target, "shell", "am force-stop " + pkg)
         time.sleep(0.6)
-        adb(target, "shell", "am start -n %s/.MainActivity" % pkg)
+        adb(target, "shell", "am start --windowingMode 1 -n %s/.MainActivity" % pkg)
         time.sleep(1.5)
         if reset_cdp:
             reset_cdp("instance duplikat dibersihkan")
@@ -188,10 +188,14 @@ def ensure_foreground(target, pkg, reset_cdp=None):
         return None
     try:
         if n > 0:
+            # --windowingMode 1 (fullscreen) mengeluarkan task dari freeform/
+            # floating window: dalam freeform mCurrentFocus tetap di app lain
+            # walau Activity terlihat → onPause() mematikan Stockfish.
             adb(target, "shell",
-                "am start -f 0x00020000 -n %s/.MainActivity" % pkg)
+                "am start --windowingMode 1 -f 0x00020000 -n %s/.MainActivity" % pkg)
         else:
-            adb(target, "shell", "am start -n %s/.MainActivity" % pkg)
+            adb(target, "shell",
+                "am start --windowingMode 1 -n %s/.MainActivity" % pkg)
         time.sleep(0.7)
     except Exception as e:
         print("[engine-loop] gagal bawa", pkg, "ke foreground:", e, flush=True)
