@@ -35,9 +35,17 @@ DARK_DELTA = 48
 # highlight skak merah (Bb5+) -3. Ambang -18 (v1.0.57) menolak pion d6, -12
 # (v1.0.58) menolak raja e8 → v1.0.59 memakai R < 0 dengan override B < -90
 # untuk bidak hitam sangat gelap pada highlight merah kuat (putih ber-highlight
-# maks deltaB = -88 pada uji a=0,65), tanpa menolak bidak hitam mana pun.
+# maks deltaB = -88 pada uji a=0,65).
+# v1.0.62: R >= 0 + B >= -90 ternyata juga menolak bidak HITAM di highlight
+# last-move hangat yang lembut: banteng hitam d8 fisik B=-79.8, R=+0.8, E=27
+# (10:13:00, iQOO mengirim A8D8 64/64) terbaca 'W' → 63/64 d8:W/B, resync
+# tertahan sampai STALL. Skor gabungan B + 0.75*R < -65 memisahkan kasus itu
+# (-79.2) dari bidak putih ber-highlet hangat (-80 + 0.75*40 = -50) dengan
+# margin ~14 di kedua sisi, tanpa mengubah penolakan putih ber-highlight.
 DARK_R_CONFIRM = 0.0
 DARK_B_OVERRIDE = -90.0
+DARK_WARM_R_WEIGHT = 0.75
+DARK_WARM_SCORE = -65.0
 
 
 def occupancy_detail(img):
@@ -64,7 +72,8 @@ def occupancy_detail(img):
             # Ambang B -40 (sama dengan BoardDetector.java): bidak hitam f8 pada
             # orientasi Putih bawah ber-delta=-41, edge=22 → dengan -45 salah
             # terbaca 'W' (63/64) dan memblokir peralihan whiteBottom ke Putih.
-            dark = d < -40 and (d_r < DARK_R_CONFIRM or d < DARK_B_OVERRIDE)
+            dark = d < -40 and (d_r < DARK_R_CONFIRM or d < DARK_B_OVERRIDE
+                                or d + DARK_WARM_R_WEIGHT * d_r < DARK_WARM_SCORE)
             out.append('B' if dark else ('W' if edge > 20 else '.'))
     return {"occ": ''.join(out), "delta_b": db, "delta_r": dr, "edge": edge_all}
 

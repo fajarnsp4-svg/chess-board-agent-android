@@ -195,9 +195,16 @@ public final class BoardDetector {
      * tak pernah mencapai deltaB < -90 (maks -88 pada uji sintetis a=0,65).
      * Riwayat: -18 (v1.0.57) menolak pion d6, -12 (v1.0.58) menolak raja e8
      * di skak Bb5+ → v1.0.59 pakai R < 0 + override B < -90.
+     * v1.0.62: highlight last-move hangat yang lembut membuat bidak hitam
+     * ber-deltaR >= 0 dengan deltaB > -90 (banteng d8 fisik B=-79.8, R=+0.8
+     * → 63/64 d8:W/B, STALL 10:13). Skor gabungan deltaB + 0.75*deltaR < -65
+     * (-79.2) menerimanya sementara putih ber-highlight (-80 + 0.75*40 = -50)
+     * tetap ditolak; identik dengan board_occ.py di STB.
      */
     public static final float DARK_R_CONFIRM = 0f;
     public static final float DARK_B_OVERRIDE = -90f;
+    public static final float DARK_WARM_R_WEIGHT = 0.75f;
+    public static final float DARK_WARM_SCORE = -65f;
 
     public static char[] occupancy(Mat rgba, float[] logicalCorners) {
         return occupancyMetrics(rgba, logicalCorners).occ;
@@ -296,9 +303,13 @@ public final class BoardDetector {
                 // bukan bidak hitam → jangan salah kelas 'B'. Bidak hitam
                 // sangat gelap (deltaB < -90, mis. raja e8 di skak Bb5+ dengan
                 // B=-120/R=-3) tetap 'B' walau highlight merah menaikkan R.
+                // v1.0.62: skor deltaB + 0.75*deltaR < -65 menangkap bidak hitam
+                // di highlight last-move hangat (B=-79.8/R=+0.8 → -79.2) tanpa
+                // menerima putih ber-highlight (B=-80/R=+40 → -50).
                 boolean darkPiece = delta < -40
                         && (r == null || deltaR < DARK_R_CONFIRM
-                            || delta < DARK_B_OVERRIDE);
+                            || delta < DARK_B_OVERRIDE
+                            || delta + DARK_WARM_R_WEIGHT * deltaR < DARK_WARM_SCORE);
                 m.occ[sq] = darkPiece ? 'B' : (edgeMean > 20 ? 'W' : '.');
             }
         }

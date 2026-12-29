@@ -171,10 +171,10 @@ public final class AgentAccessibilityService extends AccessibilityService {
     }
 
     /**
-     * Drag lambat satu stroke utuh: touch-down tepat di tengah bidak, geser lurus
+     * Drag satu stroke utuh: touch-down tepat di tengah bidak, geser lurus
      * ke tengah petak tujuan, lalu lepas. Continuation stroke terpisah rawan gagal
      * (Android mewajibkan willContinue + dispatch terpisah), jadi satu Path kontinu
-     * dengan durasi ~650ms yang paling mirip jari manusia.
+     * dengan durasi ~200ms (dari v1.0.61 yang terbuat dari source lama).
      */
     public static boolean performDrag(float x1, float y1, float x2, float y2) {
         AgentAccessibilityService s = instance;
@@ -186,7 +186,7 @@ public final class AgentAccessibilityService extends AccessibilityService {
         path.lineTo(x1 + (x2 - x1) * 0.03f, y1 + (y2 - y1) * 0.03f);
         path.lineTo(x2, y2);
         GestureDescription.StrokeDescription stroke =
-                new GestureDescription.StrokeDescription(path, 0, 650);
+                new GestureDescription.StrokeDescription(path, 0, 200);
         GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
         return s.dispatchGesture(gesture, null, null);
     }

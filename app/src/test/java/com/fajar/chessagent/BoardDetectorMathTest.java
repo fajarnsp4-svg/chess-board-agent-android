@@ -260,4 +260,42 @@ public class BoardDetectorMathTest {
         assertEquals('W', m.occ[1]);
         assertEquals('B', m.occ[2]);  // override B<-90 menang atas R>=0
     }
+
+    @Test public void occFromBlueSoftWarmHighlightKeepsBlackRook() {
+        // Regresi v1.0.62 (10:13:00): iQOO melaporkan A8D8 64/64, tetapi
+        // banteng Hitam di d8 pada highlight last-move hangat lembut ber-metrik
+        // deltaB=-79.8, deltaR=+0.8, edge=27 → aturan v1.0.59 (R<0 atau B<-90)
+        // salah kelas 'W' (63/64 d8:W/B), resync tertahan sampai STALL 25 dtk.
+        // Skor B + 0.75*R < -65 menerima -79.2 sebagai 'B'; bidak putih pada
+        // highlight hangat (B=-80, R=+40 → -50) tetap 'W'.
+        int CELL = BoardDetector.CELL, GRID = BoardDetector.GRID;
+        float[] b = new float[GRID * GRID];
+        float[] r = new float[GRID * GRID];
+        float[] lap = new float[GRID * GRID];
+        for (int y = 0; y < GRID; y++) {
+            for (int x = 0; x < GRID; x++) {
+                int i = y * GRID + x;
+                int lx = x % CELL, ly = y % CELL;
+                boolean inner = lx >= 8 && lx < CELL - 8 && ly >= 8 && ly < CELL - 8;
+                b[i] = 180f; r[i] = 180f;
+                if (inner) {
+                    int sq = (y / CELL) * 8 + (x / CELL);
+                    if (sq == 0) {           // a8: banteng Hitam di d8 (B=-79.8, R=+0.8, E=27)
+                        b[i] = 100.2f; r[i] = 180.8f; lap[i] = 60.75f;
+                    } else if (sq == 1) {    // b8: bidak putih highlight hangat (B=-80, R=+40, E=45)
+                        b[i] = 100f; r[i] = 220f;
+                        lap[i] = ((lx + ly) % 2 == 0) ? 101.25f : -101.25f;
+                    } else if (sq == 2) {    // c8: bidak hitam highlight hangat log (B=-87, R=+4, E=38)
+                        b[i] = 93f; r[i] = 184f; lap[i] = 85.5f;
+                    }
+                }
+            }
+        }
+        BoardDetector.OccMetrics m = BoardDetector.occFromBlue(b, r, lap);
+        assertEquals(-79.8, m.bg[0], 0.01);
+        assertEquals(0.8, m.red[0], 0.01);
+        assertEquals('B', m.occ[0]);
+        assertEquals('W', m.occ[1]);
+        assertEquals('B', m.occ[2]);
+    }
 }

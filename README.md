@@ -2,8 +2,10 @@
 
 APK agen catur **tanpa root** yang membaca papan dari layar app catur lain, membuktikan langkah lawan dari okupansi fisik 64 petak, lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Bekerja bersama **STB agent bridge** dan **Mi 17** yang menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full).
 
-Versi: **1.0.60** (`versionCode 62`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
+Versi: **1.0.62** (`versionCode 63`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
+
+> `main` dan `master` adalah satu jalur yang sama. Tag `archive/stale-main-68af686` menyimpan rilis v1.0.61 yang dibangun dari source lama (basis v1.0.42, `versionCode 45`) dan tidak dipakai.
 
 > Dokumentasi lengkap seluruh sistem: [`stb/docs/README.md`](stb/docs/README.md) (salinan identik di `/root/opencode/chess-agent/docs/`).
 
@@ -20,7 +22,7 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 - **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json`. `opponent_move` wajib dibuktikan 2 frame identik (settling) sebelum mengubah state; `calibrate` dikirim hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64. Mismatch menetap ≤2 petak akibat highlight ditahan sebagai HOLD highlight-tolerant; state otoritatif tidak ditebak dari frame <64/64.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat WS CDP langsung, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); sinkron FEN tidak pernah mengisi `moveHistory` dengan state palsu, dan fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama `sfPlan()`.
 
-## Pemakaian (v1.0.60)
+## Pemakaian (v1.0.62)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
 2. Di STB, bridge + engine loop berjalan otomatis lewat systemd (`stb/chess-bridge.service`, `stb/chess-engine.service`, `Restart=always`, aktif saat boot):
@@ -80,6 +82,8 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | v1.0.56 | Watchdog `takeScreenshot` independen (`shotSeq`, 2,2 dtk) + watchdog `awaitingBoard` 12 dtk |
 | v1.0.57–v1.0.59 | Konfirmasi kanal R pada klasifikasi bidak hitam, final `DARK_R_CONFIRM = 0` + `DARK_B_OVERRIDE = -90` → highlight skak tak membalik warna bidak |
 | v1.0.60 | Auto-kalibrasi instan saat `Start agen` (tanpa delay 3,4 dtk) |
+| v1.0.61 (arsip) | Drag 650→200 ms; rilis ini keliru dibangun dari basis v1.0.42 (`versionCode 45`), bukan kelanjutan v1.0.60 → diarsipkan di `archive/stale-main-68af686` |
+| v1.0.62 | Por dari v1.0.61 hanya durasi drag 200 ms ke jalur v1.0.60; klasifier warna APK & STB menerima bidak Hitam pada highlight hangat lewat skor `deltaB + 0.75*deltaR < -65` (akar `d8:W/B` → STALL 10:13) |
 | STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move`; replay `play` saat hello hanya pada reconnect terkalibrasi |
 | STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
 | STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` tanpa play buta |
@@ -90,7 +94,7 @@ Rincian troubleshooting & riwayat akar bug: [`stb/docs/operasional.md`](stb/docs
 
 - **Waktu berpikir Stockfish**: plafon 5 dtk (`MAX_THINK_MS`) dengan early-stop saat 3 kedalaman stabil (≥ `minD`, ≥ `minThinkMs`, spread ≤ 4 cp); ponder 10 dtk (`MAX_PONDER_MS`, 5 dtk di pembukaan).
 - **Foreground Mi 17**: `MainActivity.onPause()` menghentikan Stockfish; `com.fajar.catur` harus tepat satu instance foreground saat partai berjalan.
-- **Klasifier (v1.0.59)**: `'B'` bila `deltaB < -40` **dan** (`deltaR < 0` atau `deltaB < -90`); ambang yang sama dipakai APK dan STB.
+- **Klasifier (v1.0.62)**: `'B'` bila `deltaB < -40` **dan** (`deltaR < 0` atau `deltaB < -90` atau `deltaB + 0.75*deltaR < -65`); rumus yang sama dipakai APK (`BoardDetector.occFromBlue`) dan STB (`board_occ.occupancy_detail`).
 - **Promosi**: agen melakukan drag ke petak tujuan; dialog pilihan bidak belum dipilih otomatis.
 - **Anti-otomasi / FLAG_SECURE**: app yang memblokir tangkap layar atau mengabaikan gesture aksesibilitas tidak bisa dikontrol.
 - **Satu sumber kebenaran**: FEN otoritatif dipegang STB dari bukti fisik 64/64; bila keluar sinkron, `desync` → `resync` otomatis.

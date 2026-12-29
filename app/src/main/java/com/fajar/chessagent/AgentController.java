@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.60";
+    public static final String APP_VERSION = "1.0.62";
 
     public interface StatusListener {
         void onStatus(String message);
