@@ -22,7 +22,8 @@ curl -s http://127.0.0.1:8765/state
 
 ## Otoritas FEN (`bridge.py`)
 
-- `_load_state()` memulihkan `fen`, `side`, `viewSide`, dan `fen_history` (maks `HISTORY_MAX = 60`) dari `bridge_state.json`.
+- `_load_state()` memulihkan `fen`, `side`, `viewSide`, dan `fen_history` (maks `HISTORY_MAX = 60`) dari `STATE_PATH` (`CHESS_BRIDGE_STATE`, default `bridge_state.json`); `FRAME_PATH` bisa dioverride lewat `CHESS_BRIDGE_FRAME`, dan `CHESS_BRIDGE_READ_ONLY=1` melarang `_save_state()` menulis disk (untuk uji terisolasi).
+- **Bukti state (`fen_proven`):** state dari disk/klaim belum dipercaya sampai `frame_proves_state()` / `note_frame()` membuktikan FEN 64/64 terhadap `FRAME_PATH` (orientasi yang menang mengoreksi `viewSide`/`side`). `GET /state` menyertakan `"fen_proven"`, dan `calibrate` saat `hello` serta `cmd_setup`/`cmd_set_fen` di `mi17_engine_loop.py` ditahan bila `fen_proven:false`.
 - `authoritative_fen(claimed, source, obs)` mengumpulkan semua kandidat yang dibuktikan frame baru (`claimed`/state/posisi awal/riwayat) dengan:
   - `obs` = okupansi 64 petak dari `last_frame.jpg` (`board_occ.classify_occ`), diuji pada orientasi `b` (`obs`) dan `w` (`obs[::-1]` lewat `obs_aligned()`);
   - `collect()` = tepat satu transisi legal 1–2 ply dari basis yang cocok 64/64;
@@ -37,6 +38,8 @@ curl -s http://127.0.0.1:8765/state
 - `calibrate_msg()` memakai `board_geom.QUAD_N` ternormalisasi (0..1); `calibrate_sent_socket` mencegah banjir kalibrasi dan dilewati bila agen sudah `calibrated=true`, quad & orientasi otoritatif, serta FEN dibuktikan 64/64. `replay_sent` + `last_play_ts` membatasi `play` saat `hello` sekali per posisi dan hanya bila bestmove berusia < 20 dtk.
 - **Gerbang settling `opponent_move`:** `note_frame()` mencatat okupansi frame baru; `_opponent_settled()` menerima langkah lawan hanya bila 2 frame berurutan identik (`_settled_obs`) atau snapshot konfirmasi berikutnya menghasilkan okupansi yang sama, sehingga frame tengah drag tidak masuk state.
 - **Konfirmasi `play`:** `_play_confirmed()` menahan `play` ke-2 sampai `play` ke-1 terbukti 64/64 (atau 1 ply lawan, timeout 20 dtk); `POST /play` membalas `{ok, held}`.
+- **Antrean `queued_play`:** bila agen terputus atau `send_text()` gagal, UCI disimpan dan di-replay saat `hello` hanya bila frame fisik 64/64 membuktikan posisi sebelum play itu dan uci legal; dibersihkan pada `POST /side` / `POST /fen` (mode `--external` tak punya `engine_peer` sehingga replay lama tidak aktif).
+- **Ketahanan WS & STALL:** `handle_json` dibungkus `try/except Exception` + `traceback.print_exc()` agar satu pesan buruk tak memutus WS arena; bila agen terhubung namun tak ada kemajuan terverifikasi >`STALL_WARN_S = 25.0` dtk, `check_stall()` mencatat `STALL` + `stalled:true` di `/state` dan mengirim maksimal satu `request_resync()` per 20 dtk (tetap gerbang 64/64/HOLD, tanpa play buta).
 
 ## Kalibrasi & setupMi 17
 

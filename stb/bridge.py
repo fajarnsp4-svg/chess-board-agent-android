@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 import board_geom
 import chess
@@ -52,6 +53,10 @@ HIGHLIGHT_MAX_BAD = 2
 # menetap). Tanpa batas ini tolerant_hold menahan FEN basi selamanya, resync
 # FEN yang sama berulang, dan agen/engine loop mengunci diri.
 TOLERANT_HOLD_MAX_S = 6.0
+# Batas tanpa kemajuan terverifikasi saat agen terhubung (sama dengan batas
+# in-flight _play_confirmed): tampilkan STALL di log/state + satu resync
+# ter-gerbang 64/64, tanpa mengirim play buta atau melonggarkan bukti papan.
+STALL_WARN_S = 25.0
 # DESYNC berulang untuk gestur/posisi yang sama tanpa bukti 64/64 di antaranya
 # = drag gagal berulang, bukan transient animasi.
 DESYNC_RETRY_LIMIT = 2
@@ -64,7 +69,11 @@ DESYNC_WINDOW_S = 30.0
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
-STATE_PATH = "/root/opencode/chess-agent/bridge_state.json"
+# Path state/frame bisa dioverride untuk diagnostik; CHESS_BRIDGE_READ_ONLY=1
+# melarang _save_state() menulis ke disk (script uji tak boleh meracuni state live).
+STATE_PATH = os.environ.get("CHESS_BRIDGE_STATE",
+                            "/root/opencode/chess-agent/bridge_state.json")
+READ_ONLY_STATE = os.environ.get("CHESS_BRIDGE_READ_ONLY") == "1"
 HISTORY_MAX = 60
 
 # Quad otoritatif ter-normalisasi (0..1) — satu-satunya sumber kebenaran geometri
@@ -155,7 +164,8 @@ def send_text(sock, obj):
         pass
 
 
-FRAME_PATH = "/root/opencode/chess-agent/last_frame.jpg"
+FRAME_PATH = os.environ.get("CHESS_BRIDGE_FRAME",
+                            "/root/opencode/chess-agent/last_frame.jpg")
 try:
     import board_occ
 except Exception as _e:
@@ -271,6 +281,23 @@ def obs_aligned(fen, obs, view_side=None):
     if n1 > n0 or (n1 == n0 and view_side == "w"):
         return rev
     return obs
+
+
+def frame_proves_state(fen):
+    """(True, 'b'/'w') bila FRAME_PATH membuktikan `fen` 64/64 pada salah satu orientasi."""
+    if board_occ is None or not fen:
+        return False, None
+    try:
+        img = board_occ.cv2.imread(FRAME_PATH)
+        obs = board_occ.occupancy(img) if img is not None else None
+    except Exception:
+        return False, None
+    if obs is None:
+        return False, None
+    for vs, o in (("b", obs), ("w", obs[::-1])):
+        if fen_matches(fen, o)[0] == 64:
+            return True, vs
+    return False, None
 
 
 def highlight_bad_compatible(bad):
@@ -449,6 +476,14 @@ class Bridge:
             "engine": args.sf or (args.sf_remote if args.adb else None) or "external"
         }
         self.fen_history = []
+        # state_proven: apakah state["fen"] dibuktikan 64/64 oleh frame fisik
+        # terakhir. Disk/klaim saja TIDAK cukup untuk calibrate atau sinkron Mi17.
+        self.state_proven = False
+        self.stalled = False
+        self.last_progress_ts = time.time()
+        self.last_stall_log_ts = 0.0
+        self.last_stall_resync_ts = 0.0
+        self.queued_play = None  # (uci, fen, ts) bertahan lintas disconnect agen
         self._load_state()
         # Gerbang transien: frame saat animasi bidak berjalan cuma 62/64 dan
         # berubah tiap frame. Resync/calibrate hanya boleh dipicu bila mismatch
@@ -512,8 +547,20 @@ class Bridge:
                       "(%d riwayat FEN)" % len(self.fen_history), flush=True)
         except Exception as e:
             print("[bridge] state disk tak dibaca:", e, flush=True)
+        # State dari disk belum dibuktikan apa pun sampai cocok 64/64 dengan frame.
+        # Bila terbukti, orientasi fisik yang menang mengoreksi viewSide/side disk
+        # (kasus 09:16: disk viewSide:b padahal papan fisik Putih bawah).
+        self.state_proven, prov_vs = frame_proves_state(self.state.get("fen"))
+        if self.state_proven and prov_vs in ("w", "b"):
+            self.state["viewSide"] = prov_vs
+            self.state["side"] = prov_vs
+        if self.state.get("fen") and not self.state_proven:
+            print("[bridge] state disk belum terbukti 64/64 oleh frame fisik; "
+                  "calibrate/sinkron Mi17 ditahan sampai ada bukti", flush=True)
 
     def _save_state(self):
+        if READ_ONLY_STATE:
+            return
         try:
             d = {"fen": self.state.get("fen"), "side": self.state.get("side"),
                  "viewSide": self.state.get("viewSide"),
@@ -632,6 +679,8 @@ class Bridge:
             self.play_confirmed_uci = uci
             self.pending_play_uci = None
             self.pending_play_fen = None
+            self.last_progress_ts = time.time()
+            self.stalled = False
             print("[bridge] play %s terkonfirmasi papan fisik (%s)"
                   % (uci, got_place), flush=True)
         return confirmed
@@ -648,6 +697,9 @@ class Bridge:
             if getattr(self, "_prev_frame_obs", None) == obs:
                 self._settled_obs = obs
             self._prev_frame_obs = obs
+            fen = self.state.get("fen")
+            self.state_proven = bool(fen) and (
+                fen_matches(fen, obs)[0] == 64 or fen_matches(fen, obs[::-1])[0] == 64)
 
     def _opponent_settled(self):
         """True bila okupansi dibuktikan 2 frame identik (bukan animasi drag).
@@ -729,17 +781,25 @@ class Bridge:
         with self.lock:
             self.state["last_play"] = uci
             f = self.state.get("fen") or ""
-            self.last_play_placement = f.split()[0] if f else None
+            placement = f.split()[0] if f else None
+            self.last_play_placement = placement
             self.last_play_ts = time.time()
             self.replay_sent = False
+            self.queued_play = None
             target = self.arena
         if target is None:
-            print("[bridge] belum ada agen arena terhubung; play", uci, "disimpan", flush=True)
+            with self.lock:
+                self.queued_play = (uci, placement, time.time())
+            print("[bridge] belum ada agen arena terhubung; play", uci,
+                  "diantrekan (replay setelah 64/64)", flush=True)
             return False
         try:
             send_text(target, {"type": "play", "uci": uci})
         except Exception as e:
-            print("[bridge] gagal kirim play", uci, ":", e, flush=True)
+            with self.lock:
+                self.queued_play = (uci, placement, time.time())
+            print("[bridge] gagal kirim play", uci, ":", e,
+                  "; diantrekan", flush=True)
             return False
         with self.lock:
             self.pending_play_uci = uci
@@ -824,6 +884,38 @@ class Bridge:
             self.last_mismatch_ts = now
             self.mismatch_streak = 1
         return self.mismatch_streak >= 2
+
+    def check_stall(self):
+        """Tandai STALL bila agen terhubung tapi tak ada bukti papan/play maju.
+
+        Tidak membaca jam catur dan TIDAK mengirim play buta: hanya log satu
+        kali per jendela + satu `request_resync()` yang tetap lewat gerbang
+        64/64/HOLD. Dipanggil dari GET /state (engine loop men-poll ~1 dtk).
+        """
+        do_resync = False
+        with self.lock:
+            if self.arena is None or self.hold:
+                self.stalled = False
+                self.last_stall_log_ts = 0.0
+                self.last_stall_resync_ts = 0.0
+                return
+            now = time.time()
+            age = now - self.last_progress_ts
+            if age < STALL_WARN_S:
+                self.stalled = False
+                self.last_stall_log_ts = 0.0
+                self.last_stall_resync_ts = 0.0
+                return
+            self.stalled = True
+            if now - self.last_stall_log_ts >= 10:
+                self.last_stall_log_ts = now
+                print("[bridge] STALL: tak ada kemajuan terverifikasi %.0f dtk "
+                      "(agent terhubung, frame/play tak membaik)" % age, flush=True)
+            if now - self.last_stall_resync_ts >= 20:
+                self.last_stall_resync_ts = now
+                do_resync = True
+        if do_resync:
+            self.request_resync()
 
     def authoritative_fen(self, claimed, source, obs=None):
         """FEN otoritatif = SATU bukti unik dari frame fisik iQOO 64/64 + legalitas catur.
@@ -960,6 +1052,10 @@ class Bridge:
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
             self.mismatch_streak = 0
+            with self.lock:
+                self.state_proven = (not tolerant) and ("(64/64)" in proof)
+                self.last_progress_ts = time.time()
+                self.stalled = False
             if not tolerant:
                 self._clear_hold()
             with self.lock:
@@ -1143,7 +1239,9 @@ class Bridge:
                 print("[bridge] -> side saat hello:", self.state["side"], flush=True)
             # Agen belum terkalibrasi, menyimpan quad lama/meleset, ATAU
             # whiteBottom-nya berbeda dari orientasi otoritatif STB → kirim
-            # quad + FEN + viewSide satu sumber kebenaran (tanpa gate 64/64 lokal).
+            # quad + FEN + viewSide HANYA bila FEN state dibuktikan 64/64 oleh
+            # frame fisik (kasus 09:16: calibrate FEN basi dari disk mengunci
+            # orientasi Hitam bawah & memicu h8g8 ilegal di Mi 17).
             uncalibrated = not is_cal
             stale_quad = not quad_is_authoritative(obj.get("quad", ""))
             auth_view = self.state.get("viewSide")
@@ -1163,11 +1261,16 @@ class Bridge:
                         self.state["fen"],
                         obs_aligned(self.state["fen"], obs_h, self.state.get("viewSide"))
                     )[0] == 64
+            with self.lock:
+                self.state_proven = fen_proven
+                self.last_progress_ts = time.time()
+                self.stalled = False
             first_for_sock = (r != "engine" and sock is not self.calibrate_sent_socket
                               and not (is_cal and not stale_quad and not stale_orient
                                        and fen_proven))
-            if r != "engine" and (first_for_sock or uncalibrated or stale_quad or stale_orient) \
-                    and self.state.get("fen"):
+            need_cal = (r != "engine" and self.state.get("fen")
+                        and (first_for_sock or uncalibrated or stale_quad or stale_orient))
+            if need_cal and fen_proven:
                 send_text(sock, calibrate_msg(
                     self.state["fen"], self.state.get("side"), auth_view))
                 self.calibrate_sent_socket = sock
@@ -1176,6 +1279,9 @@ class Bridge:
                            ("belum kalibrasi" if uncalibrated else "quad lama diganti")))
                 print("[bridge] -> calibrate (%s) saat hello: %s"
                       % (reason, self.state["fen"]), flush=True)
+            elif need_cal and not fen_proven:
+                print("[bridge] calibrate saat hello ditahan: FEN state belum 64/64 "
+                      "dibuktikan frame fisik", flush=True)
             # Agen baru saja (re)connect setelah close: bila bestmove terakhir
             # belum mendarat di iQOO (FEN 64/64 masih posisi sebelum play),
             # kirim ulang sekali saat hello. Tanpa ini last_play tersimpan di
@@ -1187,7 +1293,8 @@ class Bridge:
             # (kasus 02:22:07: replay d2d4 saat Checkmate dibuka ulang).
             replay_ready = (r != "engine" and not first_for_sock
                             and not uncalibrated and not stale_quad
-                            and not stale_orient and self.engine_peer is not None)
+                            and not stale_orient and self.engine_peer is not None
+                            and not self.queued_play)
             if (replay_ready and resync_fen and not self.replay_sent
                     and self.last_play_placement
                     and time.time() - getattr(self, "last_play_ts", 0) < 20
@@ -1217,6 +1324,34 @@ class Bridge:
                                   flush=True)
                     except ValueError:
                         pass
+            # Mode --external (deployment aktif): engine_peer selalu None sehingga
+            # jalur replay lama di atas tak pernah jalan. Antrean queued_play
+            # diputar ulang HANYA bila frame fisik 64/64 membuktikan posisi
+            # SEBELUM play itu (gestur benar-benar belum mendarat) dan uci legal.
+            if r != "engine" and self.queued_play and fen_proven:
+                q_uci, q_place, q_ts = self.queued_play
+                proof_fen = resync_fen or self.state.get("fen")
+                if time.time() - q_ts >= 60:
+                    self.queued_play = None
+                elif (proof_fen and q_place
+                      and proof_fen.split()[0] == q_place):
+                    legal = False
+                    try:
+                        legal = chess.Move.from_uci(q_uci) in chess.Board(proof_fen).legal_moves
+                    except ValueError:
+                        pass
+                    if legal:
+                        send_text(sock, {"type": "play", "uci": q_uci})
+                        with self.lock:
+                            self.queued_play = None
+                            self.pending_play_uci = q_uci
+                            self.pending_play_ts = time.time()
+                            self.pending_play_fen = self._expected_after_play(q_uci)
+                            self.play_confirmed_uci = None
+                        print("[bridge] -> replay queued play", q_uci,
+                              "(agen reconnect, FEN 64/64 sebelum play)", flush=True)
+                    else:
+                        self.queued_play = None
             side = self.state.get("side")
             if obj.get("fen") and side in ("w", "b"):
                 print("[bridge] agen sebagai", "putih" if side == "w" else "hitam",
@@ -1462,9 +1597,12 @@ class Handler(socketserver.BaseRequestHandler):
                              + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
                 return
             if req.startswith("GET /state HTTP"):
+                self.server.bridge.check_stall()
                 with self.server.bridge.lock:
                     snap = dict(self.server.bridge.state)
                     snap["agent"] = self.server.bridge.arena is not None
+                    snap["fen_proven"] = self.server.bridge.state_proven
+                    snap["stalled"] = self.server.bridge.stalled
                     if self.server.bridge.hold:
                         snap["hold"] = True
                         snap["hold_reason"] = self.server.bridge.hold_reason
@@ -1480,7 +1618,7 @@ class Handler(socketserver.BaseRequestHandler):
                     if not chunk: break
                     body += chunk
                 try:
-                    with open("/root/opencode/chess-agent/last_frame.jpg", "wb") as f:
+                    with open(FRAME_PATH, "wb") as f:
                         f.write(body[:length])
                     print("[bridge] frame disimpan:", len(body[:length]), "byte", flush=True)
                     self.server.bridge.note_frame()
@@ -1531,6 +1669,7 @@ class Handler(socketserver.BaseRequestHandler):
                         b.last_play_placement = None
                         b.last_play_ts = 0
                         b.replay_sent = False
+                        b.queued_play = None
                 if ok and arena is not None:
                     try:
                         # viewSide = orientasi otoritatif terakhir (bukti fisik
@@ -1636,6 +1775,8 @@ class Handler(socketserver.BaseRequestHandler):
                         return
                 with b.lock:
                     b.state["fen"] = fen
+                    b.state_proven = (occ_match == 64)
+                    b.queued_play = None
                     vs = board_occ.orientation_from_obs(obs, fen) if obs else None
                     if vs:
                         b.state["viewSide"] = vs
@@ -1691,7 +1832,15 @@ class Handler(socketserver.BaseRequestHandler):
                         obj = json.loads(payload.decode("utf-8"))
                     except Exception:
                         continue
-                    self.server.bridge.handle_json(sock, role, obj)
+                    try:
+                        self.server.bridge.handle_json(sock, role, obj)
+                    except Exception as e:
+                        # Satu pesan/bug aplikasi tak boleh memutus WS arena dan
+                        # memicu reconnect storm yang memakan jam catur (09:13–09:15:
+                        # 53 traceback → 2m17dtk crash-loop saat Putih berjalan).
+                        print("[bridge] exception handle_json (%s): %s"
+                              % (obj.get("type", "?"), e), flush=True)
+                        traceback.print_exc()
             finally:
                 with self.server.bridge.lock:
                     b = self.server.bridge

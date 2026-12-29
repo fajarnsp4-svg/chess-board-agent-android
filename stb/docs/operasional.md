@@ -43,6 +43,10 @@
 | Langkah lawan awal hilang (`lawan: <uci>` tapi FEN tak berubah, atau `lawan <uci> DITOLAK`) | `last_frame.jpg` STB tertinggal 1 frame; `authoritative_fen` memilih `state` pralangkah; atau `hello` mendorong FEN 1-ply sisa partai lama | `opponent_move` menerima klaim agen 64/64 = `prev + uci`; `hello` menahan FEN 1-ply basi; `calibrate` dilewati bila agen sudah terkalibrasi & FEN terbukti 64/64 |
 | Bridge/engine mati mendadak | Proses ikut mati bersama shell peluncur | systemd `Restart=always` aktif saat boot dan saat iQOO Start |
 | False-negative drag → tap-ulang / gestur 3x gagal | Race `cmd_set_fen()` → `restoreLive()` `setTimeout(cpuMove, 300)` & replay ganda | v1.0.52: `gameToken++`, `sfCancel`, `cpu_reply_uci`, backoff, replay sekali per posisi |
+| Crash-loop `hello` iQOO → jam habis (53 `UnboundLocalError`, reconnect tiap ~2 dtk) | `collect()` melompati inisialisasi `derived` + `handle_json` tak dibungkus exception → WS putus, `play` tak pernah sampai | `86d1def` perbaiki `collect()`; `handle_json` dibungkus `try/except` + `traceback.print_exc()` agar satu pesan buruk tak memutus WS |
+| `state` dari disk basi → `calibrate` orientasi salah → `cmd_set_fen` Mi17 memainkan langkah ilegal | `_load_state()` memercayai disk tanpa bukti 64/64; `calibrate` hello "tanpa gate 64/64 lokal" | `fen_proven` (64/64 terhadap frame) wajib sebelum `calibrate` hello & `cmd_setup`/`cmd_set_fen`; `GET /state` memuat `fen_proven`; `CHESS_BRIDGE_STATE`/`CHESS_BRIDGE_FRAME`/`CHESS_BRIDGE_READ_ONLY=1` mengisolasi uji dari state produksi |
+| `play` disimpan saat agen putus lalu hilang saat reconnect | Mode `--external` tak punya `engine_peer` → replay `hello` mati; `finally` membersihkan `pending_play` | `queued_play` bertahan lintas disconnect, di-replay hanya bila frame fisik 64/64 membuktikan posisi sebelum play & uci legal; dibersihkan pada `POST /side` dan `POST /fen` |
+| Jam hidup tapi tak ada kemajuan terverifikasi (>25 dtk) | Gerbang settling/HOLD/resync berulang tanpa pembacaan jam | `STALL` di log & `GET /state` (`stalled:true`) + satu `request_resync()` ter-gerbang 64/64 tiap 20 dtk; tanpa play buta atau pelonggaran bukti papan |
 
 ## Riwayat perubahan
 
@@ -61,6 +65,9 @@
 - **Gerbang settling + replay start (STB, `3c0326c`, `3643a52`)** — `opponent_move` hanya diterima dari 2 frame identik / snapshot konfirmasi; `replay play` saat hello hanya pada reconnect terkalibrasi dengan quad & orientasi otoritatif.
 - **v1.0.60** — Hilangkan delay 3,4 dtk (`2200+1200 ms`) sebelum auto-kalibrasi saat `Start agen`: `requestAutoCalibrate()` meminta frame segar dan mengkalibrasi dari frame <1 dtk, atau `processCanonicalFrame()` mengambil frame berikutnya segera (`lastAutoTry=0`) memakai quad + FEN + orientasi otoritatif STB.
 - **Konfirmasi warna-flip di petak tujuan (STB)** — `tolerant_destination_flip()` di `bridge.py`: satu langkah legal 1-ply yang cocok 63/64 dengan tepat 1 warna-flip di tujuan (`c8d8` → `d8:W/B`, `b8d8` → `d8:W/B`) diadopsi langsung tanpa menunggu `tolerant_hold`/HOLD; bila >1 kandidat tetap ditolak.
+- **Perbaikan `UnboundLocalError` `collect()` (`86d1def`)** — `derived = None` di awal loop + `if not derived: continue`, menghentikan 53 traceback pada `hello` iQOO.
+- **Hapus konfirmasi pasca-lawan 2–3 frame (`4bc7c01`)** — `opponent_move` langsung memakai bukti `authoritative_fen()` pada okupansi yang sudah lolos `_opponent_settled()`; tanpa gerbang frame tambahan.
+- **Ketahanan state, kalibrasi & antrean play (STB)** — `CHESS_BRIDGE_STATE` / `CHESS_BRIDGE_FRAME` / `CHESS_BRIDGE_READ_ONLY=1` untuk isolasi uji; `_load_state()` dan `note_frame()` membuktikan FEN disk 64/64 terhadap frame sebelum `calibrate` hello maupun `cmd_setup`/`cmd_set_fen` Mi 17 (`GET /state` memuat `fen_proven`); `handle_json` dibungkus `try/except` agar satu pesan buruk tak memutus WS; `queued_play` memutar ulang bestmove saat reconnect hanya bila frame fisik 64/64 membuktikan posisi sebelum play; `STALL` (>25 dtk tanpa kemajuan terverifikasi) dicatat di log/`GET /state` dengan satu `request_resync` ter-gerbang 64/64, tanpa play buta.
 
 ## Verifikasi setelah perubahan
 

@@ -208,6 +208,7 @@ def main():
     sync_pause_until = 0.0  # backoff bila sinkron FEN benar-benar gagal
     active_logged = False
     hold_logged = False
+    proven_wait_logged = False
     try:
         while True:
             if time.time() < sync_pause_until:
@@ -264,6 +265,18 @@ def main():
                 continue
             placement = fen.split()[0] if fen else ""
             webview_side = "b" if side == "w" else "w"
+
+            # FEN bridge harus dibuktikan 64/64 oleh frame fisik iQOO sebelum
+            # setup/sinkron WebView atau retry play (kasus 09:16: state disk
+            # basi 2r4r/... → cmd_setup + cmd_set_fen → h8g8 ilegal → STOP).
+            if not st.get("fen_proven"):
+                if not proven_wait_logged:
+                    print("[engine-loop] FEN bridge belum terbukti 64/64 oleh frame "
+                          "fisik; tahan setup/sinkron Mi 17", flush=True)
+                    proven_wait_logged = True
+                time.sleep(0.5)
+                continue
+            proven_wait_logged = False
 
             # Posisi berubah → reset state percobaan untuk posisi lama.
             if pending_play and pending_play[0] != placement:

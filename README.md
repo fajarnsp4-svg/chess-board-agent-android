@@ -81,6 +81,8 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | v1.0.57–v1.0.59 | Konfirmasi kanal R pada klasifikasi bidak hitam, final `DARK_R_CONFIRM = 0` + `DARK_B_OVERRIDE = -90` → highlight skak tak membalik warna bidak |
 | v1.0.60 | Auto-kalibrasi instan saat `Start agen` (tanpa delay 3,4 dtk) |
 | STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move`; replay `play` saat hello hanya pada reconnect terkalibrasi |
+| STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
+| STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` tanpa play buta |
 
 Rincian troubleshooting & riwayat akar bug: [`stb/docs/operasional.md`](stb/docs/operasional.md).
 
