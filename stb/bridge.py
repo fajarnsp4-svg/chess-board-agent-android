@@ -901,6 +901,7 @@ class Bridge:
         def collect(obs_eff, bases):
             cands = {}
             for tag, base in bases:
+                derived = None
                 if not base:
                     continue
                 n, bad = fen_matches(base, obs_eff)
@@ -921,11 +922,12 @@ class Bridge:
                         proof = "%s + %s" % (tag, ",".join(ucis))
                     elif tag in ("state", "claimed"):
                         tr2 = tolerant_destination_flip(base, obs_eff)
-                        if not tr2:
-                            continue
-                        ucis, derived, bad_t = tr2
-                        proof = ("%s + %s (63/64 + 1 warna-flip di tujuan: %s)"
-                                 % (tag, ",".join(ucis), bad_t))
+                        if tr2:
+                            ucis, derived, bad_t = tr2
+                            proof = ("%s + %s (63/64 + 1 warna-flip di tujuan: %s)"
+                                     % (tag, ",".join(ucis), bad_t))
+                if not derived:
+                    continue
                 # Deduplikasi posisi: state & claimed bisa identik occupansi tapi
                 # beda ep/counter (mis. g2g4: '-' vs 'g3'). Itu SATU posisi,
                 # bukan ambiguitas; pilih FEN dengan ep paling informatif.
