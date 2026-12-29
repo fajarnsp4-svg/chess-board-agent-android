@@ -2,7 +2,7 @@
 
 APK agen catur **tanpa root** yang membaca papan dari layar app catur lain, membuktikan langkah lawan dari okupansi fisik 64 petak, lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Bekerja bersama **STB agent bridge** dan **Mi 17** yang menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full).
 
-Versi: **1.0.63** (`versionCode 64`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
+Versi: **1.0.64** (`versionCode 65`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
 > `main` dan `master` adalah satu jalur yang sama. Tag `archive/stale-main-68af686` menyimpan rilis v1.0.61 yang dibangun dari source lama (basis v1.0.42, `versionCode 45`) dan tidak dipakai.
@@ -22,7 +22,7 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 - **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json`. Sejak v1.0.63, **settling ada di APK** (2 screenshot `previewSeq` berbeda okupansi identik), dan APK meng-upload frame pembuktinya lewat `POST /frame` dengan header `X-Frame-Seq` sebelum mengirim `played`/`opponent_move` membawa `seq` yang sama; STB memverifikasi langsung dari cache frame itu tanpa round-trip `snapshot` maupun gerbang settling tambahan. `calibrate` dikirim hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64; bila ditahan saat `hello` karena FEN disk belum 64/64, calibrate dikirim sekali segera setelah `resync` membuktikan 64/64 dan `POST /play` ditahan sampai saat itu. Mismatch menetap ≤2 petak akibat highlight ditahan sebagai HOLD highlight-tolerant; state otoritatif tidak ditebak dari frame <64/64.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat WS CDP langsung, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); sinkron FEN tidak pernah mengisi `moveHistory` dengan state palsu, dan fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama `sfPlan()`.
 
-## Pemakaian (v1.0.63)
+## Pemakaian (v1.0.64)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
 2. Di STB, bridge + engine loop berjalan otomatis lewat systemd (`stb/chess-bridge.service`, `stb/chess-engine.service`, `Restart=always`, aktif saat boot):

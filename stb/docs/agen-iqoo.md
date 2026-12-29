@@ -7,10 +7,10 @@ Perangkat: **iQOO `192.168.50.84`**, non-root, tanpa ADB, tidak diakses langsung
 | Field | Nilai |
 | --- | --- |
 | Aplikasi | `com.fajar.chessagent`, `arm64-v8a`, `minSdk 26`, `targetSdk 33` |
-| Versi | **1.0.63** (`versionCode 64`), `APP_VERSION` di `AgentController.java` sinkron dengan `app/build.gradle` |
+| Versi | **1.0.64** (`versionCode 65`), `APP_VERSION` di `AgentController.java` sinkron dengan `app/build.gradle` |
 | Tanda tangan (SHA256) | `6A:6C:63:D3:22:5A:83:77:26:E2:0F:91:24:75:DB:95:E5:8D:6E:90:9C:0A:B8:D7:AE:2D:C0:A0:5D:8B:11:CB` |
 | Over-install | Kunci tetap `debug-keystore.p12`; izin Accessibility/Overlay/MediaProjection tersimpan |
-| Rilis | https://github.com/fajarnsp4-svg/chess-board-agent-android/releases/tag/v1.0.63 |
+| Rilis | https://github.com/fajarnsp4-svg/chess-board-agent-android/releases/tag/v1.0.64 |
 | APK lokal | `/root/tmp/opencode/chess-v1063-apk/chess-board-agent-arm64-apk/app-arm64-v8a-debug.apk` |
 
 Rilis v1.0.61 (`68af686`) dibangun dari tag v1.0.60 yang menunjuk ke basis lama v1.0.42 (`versionCode 45`), bukan kelanjutan v1.0.60; satu-satunya perubahan sah di rilis itu (drag 650→200 ms) dipindahkan ke jalur ini.
@@ -56,5 +56,6 @@ Rilis v1.0.61 (`68af686`) dibangun dari tag v1.0.60 yang menunjuk ke basis lama 
 | v1.0.61 (arsip) | Percepat drag 650→200 ms, tetapi source diambil dari tag v1.0.60 yang menunjuk ke basis v1.0.42 → jalur ini ditinggalkan (`archive/stale-main-68af686`) |
 | v1.0.62 | Lanjut dari v1.0.60 + drag 200 ms; klasifier warna APK & STB ditambah skor `deltaB + 0.75*deltaR < -65` agar bidak Hitam pada highlight last-move hangat tak terbaca Putih (`d8:W/B` → STALL); unit test `occFromBlueSoftWarmHighlightKeepsBlackRook` |
 | v1.0.63 | Settling 2 screenshot asli (`previewSeq` berbeda, `stableSeq`/`noteStable`) dipindah dari STB ke APK untuk menolak frame perantara `c8f5` (gajah `c8→g4`); `processFrame()` mengunci pasangan `(bitmap, previewSeq)`; `sendAfterFrame()` meng-upload byte JPEG pembuktinya lewat `POST /frame` + `X-Frame-Seq` sebelum WS `played`/`opponent_move` dengan `seq` yang sama |
+| v1.0.64 | Default promosi lawan `q` hanya untuk kasus ambiguitas promosi murni (semua kandidat legal 1-ply promosi asal→tujuan sama, beda `q/r/b/n`, okupansi identik) di bridge + APK; mencegah HOLD/stop saat promosi lawan terdeteksi dari okupansi |
 
 Build APK lewat GitHub Actions (`.github/workflows/build-apk.yml`). Setiap rilis baru menyinkronkan `APP_VERSION`, `versionName`/`versionCode`, README, dan dokumentasi sebelum membuat release dengan sertifikat yang sama.

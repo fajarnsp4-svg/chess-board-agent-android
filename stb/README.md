@@ -8,7 +8,7 @@ Dokumentasi teknis lengkap: [`docs/README.md`](docs/README.md) (salinan identik 
 docs/
 ├── README.md        ← indeks & ringkasan komponen
 ├── arsitektur.md    ← topologi, alur 1 langkah, matriks otoritas, protokol WS/HTTP
-├── agen-iqoo.md     ← APK agen gestur v1.0.63
+├── agen-iqoo.md     ← APK agen gestur v1.0.64
 ├── agen-stb.md      ← bridge.py :8765, systemd, otoritas FEN & recovery
 ├── agen-mi17.md     ← WebView + Stockfish 19 Full di Mi 17, CDP, engine loop
 ├── operasional.md   ← runbook, log, troubleshooting, riwayat perubahan

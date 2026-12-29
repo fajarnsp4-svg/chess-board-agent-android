@@ -964,6 +964,32 @@ class Bridge:
                             ucis, derived, bad_t = tr2
                             proof = ("%s + %s (63/64 + 1 warna-flip di tujuan: %s)"
                                      % (tag, ",".join(ucis), bad_t))
+                    # Ambiguitas promosi: q/r/b/n punya okupansi warna identik.
+                    # unique_transition mengembalikan None (ambigu), tapi bila
+                    # SEMUA kandidat 1-ply yang cocok obs adalah promosi asal->
+                    # tujuan sama, pilih queen (default aman; bukan tebak asal/tujuan).
+                    if not derived and tr is None:
+                        try:
+                            b0 = chess.Board(base)
+                            obs_str = ''.join(obs_eff)
+                            promo_hits = []
+                            for m in b0.legal_moves:
+                                b0.push(m)
+                                if board_occ.occupancy_str(b0) == obs_str:
+                                    promo_hits.append(m)
+                                b0.pop()
+                            if len(promo_hits) > 1 and all(m.promotion is not None for m in promo_hits):
+                                sqs = {(m.from_square, m.to_square) for m in promo_hits}
+                                if len(sqs) == 1:
+                                    pick = next((m for m in promo_hits if m.promotion == chess.QUEEN), None)
+                                    if pick is not None:
+                                        nx = b0.copy(); nx.push(pick)
+                                        derived = nx.fen()
+                                        proof = "%s + %s (promosi default=q)" % (tag, pick.uci())
+                                        print("[bridge] %s: ambiguitas promosi %s (q/r/b/n) -> default q"
+                                              % (source, pick.uci()[:4]), flush=True)
+                        except Exception:
+                            pass
                 if not derived:
                     continue
                 # Deduplikasi posisi: state & claimed bisa identik occupansi tapi
@@ -1003,19 +1029,52 @@ class Bridge:
         cands = cands_by_vs.get(variants[0][0], {}) if variants else {}
         amb = cands if variants else max(cands_by_vs.values(), key=len)
         if len(amb) > 1:
-            # Okupansi yang sama dibuktikan oleh ≥2 kandidat yang bertentangan
-            # (mis. turn 'b' dari state yang diracuni e2e3 vs turn 'w' dari
-            # posisi awal + e2e4,g8f6). Jangan menebak: tandai HOLD agar
-            # engine loop pause, bukan resync-ditahan selamanya.
-            akey = tuple(sorted(amb.keys()))
-            now = time.time()
-            if akey != self.ambiguous_key:
-                self.ambiguous_key = akey
-                self.ambiguous_since = now
-            elif now - self.ambiguous_since > TOLERANT_HOLD_MAX_S and not self.hold:
-                self._set_hold("kandidat FEN ambigu (%d, turn/riwayat bertentangan) "
-                               "pada %s; butuh bukti 64/64 / partai baru"
-                               % (len(amb), amb[next(iter(amb))][0].split()[0]))
+            # Promosi lawan: okupansi warna tak bisa bedakan q/r/b/n (bentuk
+            # bidak tak terlihat). Bila SEMUA kandidat adalah promosi asal->tujuan
+            # sama dan hanya beda sufiks q/r/b/n, default ke queen (kasus umum).
+            # Bukan tebakan langkah asal/tujuan, hanya jenis promosi.
+            promo_q = None
+            promo_only = True
+            promo_sqs = None
+            for _fen_c, _proof_c in amb.values():
+                m = re.search(r'\b([a-h][1-8][a-h][1-8])([qrbn])\b', _proof_c)
+                if not m:
+                    promo_only = False
+                    break
+                sq = m.group(1)
+                if promo_sqs is None:
+                    promo_sqs = sq
+                elif promo_sqs != sq:
+                    promo_only = False
+                    break
+                if m.group(2) == 'q':
+                    promo_q = (_fen_c, _proof_c)
+            if promo_only and promo_q and promo_sqs:
+                print("[bridge] %s: ambiguitas promosi %s (q/r/b/n) -> default q"
+                      % (source, promo_sqs), flush=True)
+                # Pilih kandidat queen pada orientasi yang sudah membuktikannya.
+                for vs_c, obs_eff_c in (("b", obs), ("w", obs[::-1])):
+                    c = cands_by_vs.get(vs_c, {})
+                    qkey = next((k for k, v in c.items() if v == promo_q), None)
+                    if qkey is not None:
+                        variants = [(vs_c, obs_eff_c, promo_q)]
+                        cands = {qkey: promo_q}
+                        amb = cands
+                        break
+            else:
+                # Okupansi yang sama dibuktikan oleh ≥2 kandidat yang bertentangan
+                # (mis. turn 'b' dari state yang diracuni e2e3 vs turn 'w' dari
+                # posisi awal + e2e4,g8f6). Jangan menebak: tandai HOLD agar
+                # engine loop pause, bukan resync-ditahan selamanya.
+                akey = tuple(sorted(amb.keys()))
+                now = time.time()
+                if akey != self.ambiguous_key:
+                    self.ambiguous_key = akey
+                    self.ambiguous_since = now
+                elif now - self.ambiguous_since > TOLERANT_HOLD_MAX_S and not self.hold:
+                    self._set_hold("kandidat FEN ambigu (%d, turn/riwayat bertentangan) "
+                                   "pada %s; butuh bukti 64/64 / partai baru"
+                                   % (len(amb), amb[next(iter(amb))][0].split()[0]))
         if not variants and self.mismatch_persists(obs) and prev:
             # Highlight skak/last-move dapat meng-corrupt ≤2 petak (lihat
             # fen_tolerant_ok). Tahan FEN otoritatif terakhir (bukan menebak

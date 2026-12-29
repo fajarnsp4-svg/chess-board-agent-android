@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.63";
+    public static final String APP_VERSION = "1.0.64";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -1048,7 +1048,23 @@ public final class AgentController {
                 cands.add(m);
             }
         }
-        return cands.size() == 1 ? cands.get(0) : null;
+        if (cands.size() == 1) return cands.get(0);
+        // Promosi: okupansi warna identik untuk q/r/b/n (bentuk tak terbaca).
+        // Default queen hanya bila SEMUA kandidat promosi asal->tujuan sama.
+        if (cands.size() > 1) {
+            boolean promoOnly = true;
+            int from = -1, to = -1;
+            ChessRules.Move queen = null;
+            for (ChessRules.Move m : cands) {
+                if (m.promo == ChessRules.EMPTY) { promoOnly = false; break; }
+                if (from < 0) { from = m.from; to = m.to; }
+                else if (m.from != from || m.to != to) { promoOnly = false; break; }
+                char p = Character.toLowerCase((char) m.promo);
+                if (p == 'q') queen = m;
+            }
+            if (promoOnly && queen != null) return queen;
+        }
+        return null;
     }
 
     /**
