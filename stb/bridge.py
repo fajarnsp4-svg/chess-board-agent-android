@@ -174,7 +174,7 @@ def fresh_occupancy(b, timeout=0.45, force_new=False):
     panggilan pada frame yang sama instan; bukti tetap okupansi 64/64 dari
     frame fisik yang sama, bukan tebakan.
     force_new=True: selalu minta frame lebih baru dari cache/mtime saat ini
-    (dipakai konfirmasi pasca-lawan agar bukti bukan frame yang sama).
+    (dipakai recheck `opponent_move` agar bukti bukan frame yang sama).
     """
     if board_occ is None:
         return None
@@ -191,7 +191,7 @@ def fresh_occupancy(b, timeout=0.45, force_new=False):
     # Frame segar (<0,75 dtk) atau sudah di-decode pada mtime ini → pakai cache
     # instan. Frame basi (>=0,75 dtk) WAJIB meminta snapshot baru: cache tidak
     # boleh mengabaikan snapshot (kalau tidak, status C2C4 memakai frame d2d4).
-    # force_new: selalu minta frame lebih baru (bukti konfirmasi pasca-lawan).
+    # force_new: selalu minta frame lebih baru (recheck `opponent_move`).
     if (not force_new) and age < 0.75 and cache and cache[0] == mtime0 and mtime0 > 0:
         return cache[1]
     if force_new or age >= 0.75:
@@ -755,59 +755,6 @@ class Bridge:
         for p in peers:
             send_text(p, obj)
 
-    def _confirm_opponent_fen(self, fen):
-        """Konfirmasi pasca-lawan: frame fisik berikutnya harus tetap 64/64 cocok.
-
-        Mencegah loncatan state dari transisi yang hanya terbukti 1 frame
-        (kasus a3b4 05:30:10 diterima 64/64 lalu frame berikutnya 62/64 b4:./B;
-        engine membalas c3b4 dari state salah -> gestur gagal -> HOLD).
-
-        Aturan: cek 1 frame konfirmasi. Jika tidak cocok, tunggu 1 frame lagi;
-        jika frame kedua dan ketiga sama-sama 64/64 cocok, play_for diizinkan.
-        Latensi dijaga minimal: timeout singkat, dan berhenti saat frame ke-2
-        sudah tidak cocok (tak perlu menunggu frame ke-3).
-        """
-        def _match(obs_raw):
-            if obs_raw is None:
-                return False, None, None, "frame konfirmasi tak tersedia"
-            obs = obs_aligned(fen, obs_raw, self.state.get("viewSide"))
-            n, bad = fen_matches(fen, obs)
-            if n == 64:
-                return True, obs, bad, None
-            # Toleransi highlight/artefak sama seperti authoritative_fen:
-            # 1 petak warna terbalik (mis. d8:W/B) tapi 63 petak lain cocok.
-            if n == 63 and single_color_flip(bad):
-                return True, obs, bad, "63/64+flip:%s" % bad[0]
-            n2, bad2 = fen_matches(fen, obs_raw[::-1])
-            if n2 == 64:
-                return True, obs_raw[::-1], bad2, None
-            if n2 == 63 and single_color_flip(bad2):
-                return True, obs_raw[::-1], bad2, "63/64+flip:%s" % bad2[0]
-            return False, obs, bad, "frame %d/64 (bukan bukti stabil: %s)" % (
-                n, ", ".join(bad[:4]))
-
-        ok1, obs1, _, why1 = _match(fresh_occupancy(self, timeout=0.8, force_new=True))
-        if ok1:
-            return True, obs1, None
-        if why1 == "frame konfirmasi tak tersedia":
-            print("[bridge] konfirmasi lawan: frame baru tak tersedia, play ditahan",
-                  flush=True)
-            return False, None, why1
-        print("[bridge] konfirmasi lawan: frame pertama tidak cocok (%s); tunggu frame lagi"
-              % why1, flush=True)
-        ok2, obs2, _, why2 = _match(fresh_occupancy(self, timeout=0.8, force_new=True))
-        if not ok2:
-            if why2 == "frame konfirmasi tak tersedia":
-                return False, None, why2
-            return False, obs2 or obs1, "konfirmasi gagal (%s; %s)" % (why1, why2)
-        ok3, obs3, _, why3 = _match(fresh_occupancy(self, timeout=0.8, force_new=True))
-        if ok3:
-            print("[bridge] konfirmasi lawan: frame kedua dan ketiga cocok 64/64", flush=True)
-            return True, obs3, None
-        if why3 == "frame konfirmasi tak tersedia":
-            return False, None, why3
-        return False, obs3 or obs2 or obs1, "konfirmasi gagal (%s; %s)" % (why2, why3)
-
     def request_resync(self, sock=None):
         with self.lock:
             fen = self.state.get("fen") or ""
@@ -1324,12 +1271,6 @@ class Bridge:
                     print("[bridge] lawan", uci,
                           "DITOLAK: frame fisik membuktikan",
                           real_uci, fen.split()[0], flush=True)
-                    ok, _, why = self._confirm_opponent_fen(fen)
-                    if not ok:
-                        print("[bridge] lawan (bukti fisik)", real_uci,
-                              "DITOLAK konfirmasi:", why, flush=True)
-                        self.request_resync(sock)
-                        return
                     with self.lock:
                         self.state["last_opponent"] = real_uci
                         self.state["fen"] = fen
@@ -1374,12 +1315,6 @@ class Bridge:
                                       "frame fisik membuktikan langkah lain", real_uci2,
                                       "(bukan klaim", (uci or "") + ")", fen.split()[0],
                                       flush=True)
-                                ok, _, why = self._confirm_opponent_fen(fen)
-                                if not ok:
-                                    print("[bridge] lawan (bukti fisik)", real_uci2,
-                                          "DITOLAK konfirmasi:", why, flush=True)
-                                    self.request_resync(sock)
-                                    return
                                 with self.lock:
                                     self.state["last_opponent"] = real_uci2
                                     self.state["fen"] = fen
@@ -1428,16 +1363,11 @@ class Bridge:
                     print("[bridge] lawan", uci, "DITOLAK (frame transien), tunggu frame berikutnya",
                           flush=True)
                 return
-            ok, _, why = self._confirm_opponent_fen(fen)
-            if not ok:
-                print("[bridge] lawan", uci, "DITOLAK konfirmasi:", why,
-                      "(state ditahan)", flush=True)
-                return
             with self.lock:
                 self.state["last_opponent"] = uci
                 self.state["fen"] = fen
             print("[bridge] lawan:", uci, "conf", obj.get("confidence"), "fen:", fen,
-                  "(terkonfirmasi frame berikutnya)", flush=True)
+                  "(okupansi settling)", flush=True)
             self.play_for(fen, "opponent_move")
         elif typ == "desync":
             now = time.time()
