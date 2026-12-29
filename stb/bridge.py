@@ -1052,8 +1052,14 @@ class Bridge:
         if len(variants) == 1:
             vs, obs_eff, (fen, proof) = variants[0]
             self.mismatch_streak = 0
+            # Bukti dihitung dari okupansi fisik, BUKAN dari teks `proof`:
+            # `unique_transition` (mis. `[state + e1g1]`) juga cocok 64/64
+            # penuh, sedangkan 63/64 + 1 warna-flip / highlight-tolerant tidak.
+            # Mengira `proof` tanpa "(64/64)" sebagai tak terbukti menahan
+            # engine loop 25–33 dtk sampai STALL/resync-gate memulihkannya.
+            exact_match = (fen_matches(fen, obs_eff)[0] == 64)
             with self.lock:
-                self.state_proven = (not tolerant) and ("(64/64)" in proof)
+                self.state_proven = (not tolerant) and exact_match
                 self.last_progress_ts = time.time()
                 self.stalled = False
             if not tolerant:
@@ -1131,6 +1137,7 @@ class Bridge:
         with self.lock:
             changed = derived != self.state.get("fen")
             self.state["fen"] = derived
+            self._save_state()
             side = self.state.get("side")
             now = time.time()
             due = changed or (now - getattr(self, "last_self_heal_ts", 0) >= 1.5)
@@ -1214,6 +1221,7 @@ class Bridge:
                     with self.lock:
                         changed = adopted != self.state.get("fen")
                         self.state["fen"] = adopted
+                        self._save_state()
                         old_view = self.state.get("viewSide")
                     if changed:
                         print("[bridge] FEN state diperbarui dari bukti fisik:",
@@ -1409,6 +1417,7 @@ class Bridge:
                     with self.lock:
                         self.state["last_opponent"] = real_uci
                         self.state["fen"] = fen
+                        self._save_state()
                     print("[bridge] lawan (bukti fisik):", real_uci,
                           "fen:", fen, flush=True)
                     self.play_for(fen, "opponent_move:frame")
@@ -1453,6 +1462,7 @@ class Bridge:
                                 with self.lock:
                                     self.state["last_opponent"] = real_uci2
                                     self.state["fen"] = fen
+                                    self._save_state()
                                 print("[bridge] lawan (bukti fisik):", real_uci2,
                                       "fen:", fen, flush=True)
                                 self.play_for(fen, "opponent_move:frame")
@@ -1501,6 +1511,7 @@ class Bridge:
             with self.lock:
                 self.state["last_opponent"] = uci
                 self.state["fen"] = fen
+                self._save_state()
             print("[bridge] lawan:", uci, "conf", obj.get("confidence"), "fen:", fen,
                   "(okupansi settling)", flush=True)
             self.play_for(fen, "opponent_move")
@@ -1553,6 +1564,7 @@ class Bridge:
                 if fen:
                     with self.lock:
                         self.state["fen"] = fen
+                        self._save_state()
                     if obj.get("uci") == self.pending_play_uci:
                         self.play_confirmed_uci = obj["uci"]
                         self.pending_play_uci = None
@@ -1781,6 +1793,7 @@ class Handler(socketserver.BaseRequestHandler):
                     if vs:
                         b.state["viewSide"] = vs
                         b.state["side"] = vs
+                    b._save_state()
                 if occ_match is not None:
                     print("[bridge] FEN diterima (okupansi 64/64):", fen, flush=True)
                 if obj.get("force"):
