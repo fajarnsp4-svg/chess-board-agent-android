@@ -184,9 +184,10 @@ def main():
             c = Cdp(direct, True)
         return c
 
-    def drop_cdp(e="reset"):
+    def drop_cdp(e="reset", quiet=False):
         nonlocal c, configured_side, direct
-        print("[engine-loop] CDP error, sambung ulang:", e, flush=True)
+        if not quiet:
+            print("[engine-loop] CDP error, sambung ulang:", e, flush=True)
         if c is not None:
             try:
                 c.close()
@@ -229,7 +230,7 @@ def main():
                     print("[engine-loop] agen iQOO putus; loop tidur (Mi 17 tak diganggu)",
                           flush=True)
                     active_logged = False
-                drop_cdp()
+                drop_cdp(quiet=True)
                 configured_side = None
                 last_opponent = None
                 pending_play = None
