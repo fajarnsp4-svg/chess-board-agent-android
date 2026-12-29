@@ -310,6 +310,31 @@ def single_color_flip(bad):
     return (o, e) in (("W", "B"), ("B", "W"))
 
 
+def tolerant_destination_flip(base, obs):
+    """Satu langkah legal 1-ply yang cocok 63/64, beda 1 warna-flip di tujuan.
+
+    Highlight last-move di iQOO kadang membuat bidak Hitam di petak tujuan
+    terbaca Putih (kasus 07:42 b8d8 -> d8:W/B dan 09:07 c8d8 -> d8:W/B).
+    Frame fisik tetap membuktikan asal mengosong & tujuan terisi; bila tepat
+    satu langkah legal memenuhi, terima FEN turunannya. Bila >1 kandidat,
+    kembalikan None agar jalur ambigu/HOLD tetap aman.
+    """
+    try:
+        board = chess.Board(base)
+    except ValueError:
+        return None
+    found = []
+    for m in board.legal_moves:
+        nx = board.copy()
+        nx.push(m)
+        derived = nx.fen()
+        n, bad = fen_matches(derived, obs)
+        if n == 63 and single_color_flip(bad) \
+                and bad[0].startswith(chess.square_name(m.to_square) + ":"):
+            found.append(([m.uci()], derived, bad[0]))
+    return found[0] if len(found) == 1 else None
+
+
 def fen_tolerant_ok(fen, obs, max_bad=HIGHLIGHT_MAX_BAD):
     """Bukti fisik yang tahan highlight skak (≤2 petak corrupt).
 
@@ -891,10 +916,16 @@ class Bridge:
                     derived, proof = base, tag + " (63/64 + 1 warna-flip: " + bad[0] + ")"
                 else:
                     tr = board_occ.unique_transition(base, obs_eff, max_ply=2)
-                    if not tr:
-                        continue
-                    ucis, derived = tr
-                    proof = "%s + %s" % (tag, ",".join(ucis))
+                    if tr:
+                        ucis, derived = tr
+                        proof = "%s + %s" % (tag, ",".join(ucis))
+                    elif tag in ("state", "claimed"):
+                        tr2 = tolerant_destination_flip(base, obs_eff)
+                        if not tr2:
+                            continue
+                        ucis, derived, bad_t = tr2
+                        proof = ("%s + %s (63/64 + 1 warna-flip di tujuan: %s)"
+                                 % (tag, ",".join(ucis), bad_t))
                 # Deduplikasi posisi: state & claimed bisa identik occupansi tapi
                 # beda ep/counter (mis. g2g4: '-' vs 'g3'). Itu SATU posisi,
                 # bukan ambiguitas; pilih FEN dengan ep paling informatif.
