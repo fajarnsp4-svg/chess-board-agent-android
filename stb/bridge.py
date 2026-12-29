@@ -510,6 +510,11 @@ class Bridge:
         # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
         # SharedPreferences-nya sudah menyimpan kalibrasi yang valid.
         self.calibrate_sent_socket = None
+        # Calibrate yang ditahan saat hello karena FEN disk belum 64/64:
+        # dikirim sekali dari request_resync() tepat setelah FEN terbukti fisik
+        # (kasus 10:44:18: APK baru ter-install tanpa quad lokal + FEN disk
+        # basi → resync tanpa calibrate → "Kalibrasi belum ada" → STALL 3 mnt).
+        self.calibrate_pending_socket = None
         # State HOLD / recovery toleran: lihat TOLERANT_HOLD_MAX_S.
         self.tolerant_key = None
         self.tolerant_since = 0.0
@@ -815,6 +820,11 @@ class Bridge:
         for p in peers:
             send_text(p, obj)
 
+    def calibration_pending(self):
+        """True bila calibrate yang ditahan saat hello belum dikirim ke agen."""
+        with self.lock:
+            return self.calibrate_pending_socket is not None
+
     def request_resync(self, sock=None):
         with self.lock:
             fen = self.state.get("fen") or ""
@@ -863,6 +873,21 @@ class Bridge:
                     print("[bridge] resync ditahan: FEN state %d/64 (bukan bukti fisik)" % n,
                           flush=True)
                     return
+            if n == 64:
+                with self.lock:
+                    pending_cal = self.calibrate_pending_socket
+                    self.calibrate_pending_socket = None
+                auth_view = self.state.get("viewSide")
+                if pending_cal is target and auth_view in ("w", "b"):
+                    # Bukti 64/64 baru tiba: penuhi calibrate yang ditahan saat
+                    # hello (SEKALI per koneksi, memakai quad + FEN + viewSide
+                    # otoritatif dari frame fisik yang sama). Tanpa ini agen yang
+                    # baru Start tak pernah menerima quad dan menolak semua play.
+                    send_text(target, calibrate_msg(fen, side, auth_view))
+                    with self.lock:
+                        self.calibrate_sent_socket = target
+                    print("[bridge] -> calibrate (bukti 64/64 pasca-resync):", fen,
+                          flush=True)
         msg = {"type": "resync", "fen": fen}
         if side in ("w", "b"):
             msg["side"] = side
@@ -1076,6 +1101,9 @@ class Bridge:
                     # hanya berubah lewat orientasi otoritatif STB, sehingga
                     # gestur tidak pernah memakai koordinat orientasi lama.
                     send_text(arena, calibrate_msg(fen, vs, vs))
+                    with self.lock:
+                        self.calibrate_sent_socket = arena
+                        self.calibrate_pending_socket = None
                     print("[bridge] -> calibrate orientasi (%s bawah): %s"
                           % ("Putih" if vs == 'w' else "Hitam", fen), flush=True)
                 except Exception:
@@ -1281,13 +1309,17 @@ class Bridge:
             if need_cal and fen_proven:
                 send_text(sock, calibrate_msg(
                     self.state["fen"], self.state.get("side"), auth_view))
-                self.calibrate_sent_socket = sock
+                with self.lock:
+                    self.calibrate_sent_socket = sock
+                    self.calibrate_pending_socket = None
                 reason = ("koneksi baru" if first_for_sock else
                           ("orientasi agen basi" if stale_orient else
                            ("belum kalibrasi" if uncalibrated else "quad lama diganti")))
                 print("[bridge] -> calibrate (%s) saat hello: %s"
                       % (reason, self.state["fen"]), flush=True)
             elif need_cal and not fen_proven:
+                with self.lock:
+                    self.calibrate_pending_socket = sock
                 print("[bridge] calibrate saat hello ditahan: FEN state belum 64/64 "
                       "dibuktikan frame fisik", flush=True)
             # Agen baru saja (re)connect setelah close: bila bestmove terakhir
@@ -1649,7 +1681,14 @@ class Handler(socketserver.BaseRequestHandler):
                 uci = obj.get("uci")
                 sent = False
                 held = False
-                if uci:
+                if uci and self.server.bridge.calibration_pending():
+                    # Agen menunggu calibrate dari request_resync() setelah FEN
+                    # terbukti 64/64; play lebih dulu ditolak "not calibrated"
+                    # dan engine loop membakar 3 retry lalu STOP.
+                    held = True
+                    print("[bridge] play", uci,
+                          "DITAHAN: kalibrasi agen belum terkirim", flush=True)
+                if uci and not held:
                     # FEN dari caller eksternal (mis. WebView Mi 17) TIDAK boleh
                     # menimpa state otoritatif iQOO; satu-satunya pembaruan FEN
                     # lewat bukti okupansi fisik 64/64.
@@ -1720,6 +1759,9 @@ class Handler(socketserver.BaseRequestHandler):
                     try:
                         send_text(arena, msg)
                         sent = True
+                        with b.lock:
+                            b.calibrate_sent_socket = arena
+                            b.calibrate_pending_socket = None
                     except Exception:
                         pass
                 resp = json.dumps({"ok": sent}).encode()
@@ -1869,6 +1911,7 @@ class Handler(socketserver.BaseRequestHandler):
                         b.last_play_placement = None
                         b.last_play_ts = 0
                         b.replay_sent = False
+                        b.calibrate_pending_socket = None
                     if b.engine_peer is sock:
                         b.engine_peer = None
         except (EOFError, OSError, ConnectionResetError):

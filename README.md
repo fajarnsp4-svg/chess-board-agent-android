@@ -19,7 +19,7 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 ```
 
 - **iQOO (non-root)**: agen memetakan 4 sudut papan (quad otoritatif dari STB) ke grid 8×8, membaca okupansi deterministik 64/64 memakai kanal B + Laplacian dengan konfirmasi kanal R (identik dengan `BoardDetector.occFromBlue`), lalu mencocokkan papan teramati ke **satu langkah legal** dari FEN. Rokade, en passant, dan promosi terwakili otomatis; tidak bergantung pada OCR atau animasi.
-- **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json`. `opponent_move` wajib dibuktikan 2 frame identik (settling) sebelum mengubah state; `calibrate` dikirim hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64. Mismatch menetap ≤2 petak akibat highlight ditahan sebagai HOLD highlight-tolerant; state otoritatif tidak ditebak dari frame <64/64.
+- **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json`. `opponent_move` wajib dibuktikan 2 frame identik (settling) sebelum mengubah state; `calibrate` dikirim hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64; bila ditahan saat `hello` karena FEN disk belum 64/64, calibrate dikirim sekali segera setelah `resync` membuktikan 64/64 dan `POST /play` ditahan sampai saat itu. Mismatch menetap ≤2 petak akibat highlight ditahan sebagai HOLD highlight-tolerant; state otoritatif tidak ditebak dari frame <64/64.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat WS CDP langsung, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); sinkron FEN tidak pernah mengisi `moveHistory` dengan state palsu, dan fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama `sfPlan()`.
 
 ## Pemakaian (v1.0.62)
@@ -87,6 +87,7 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move`; replay `play` saat hello hanya pada reconnect terkalibrasi |
 | STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
 | STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` tanpa play buta |
+| STB (kalibrasi tertunda) | `calibrate` yang ditahan saat `hello` dikirim sekali pasca-resync 64/64; `POST /play` `held:true` sampai calibrate terkirim (akar `not calibrated` → 3 retry gagal setelah over-install APK) |
 
 Rincian troubleshooting & riwayat akar bug: [`stb/docs/operasional.md`](stb/docs/operasional.md).
 
