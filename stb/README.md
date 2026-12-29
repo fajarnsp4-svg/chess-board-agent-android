@@ -2,13 +2,13 @@
 
 Orkestrasi **CPU-vs-CPU**: agen gestur di **iQOO** (`192.168.50.84`, non-root) melawan **Stockfish 19 Full** di **Mi 17** (`com.fajar.catur`), dengan **STB** (`192.168.50.106:8765`) sebagai otoritas FEN/quad/viewSide.
 
-Dokumentasi teknis lengkap: [`docs/README.md`](docs/README.md) (salinan identik di `/root/opencode/chess-agent/docs/`).
+Dokumentasi teknis lengkap: [`docs/README.md`](docs/README.md) (salinan identik di `stb/docs/` repo dan `/root/opencode/chess-agent/docs/` di STB).
 
 ```text
 docs/
 ├── README.md        ← indeks & ringkasan komponen
 ├── arsitektur.md    ← topologi, alur 1 langkah, matriks otoritas, protokol WS/HTTP
-├── agen-iqoo.md     ← APK agen gestur v1.0.60
+├── agen-iqoo.md     ← APK agen gestur v1.0.63
 ├── agen-stb.md      ← bridge.py :8765, systemd, otoritas FEN & recovery
 ├── agen-mi17.md     ← WebView + Stockfish 19 Full di Mi 17, CDP, engine loop
 ├── operasional.md   ← runbook, log, troubleshooting, riwayat perubahan

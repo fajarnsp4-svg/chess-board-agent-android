@@ -70,10 +70,9 @@ python3 stb/mi17_webview_bridge.py --direct auto feed e7e5
 
 ## Build & pengujian
 
-CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
+CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `main`/`master`:
 - `gradle testDebugUnitTest` — regresi aturan catur: perft start (20/400/8902), Kiwipete (48/2039), en passant/promosi (14/191/2812), rokade UCI, Fool's Mate, klasifikasi warna highlight.
-- `gradle assembleDebug` — APK arm64-v8a dengan OpenCV 4.9 + OkHttp, ditandatangani `debug-keystore.p12` yang dikomit agar identitas tanda tangan stabil antar rilis (`6a6c63d3225a837726e20f912475db95e58d6e909c0ab8d7ae2dc0a05d8b11cb`).
-- `python3 -m py_compile stb/*.py` — cek sintaks skrip bridge.
+- `gradle assembleDebug` — APK arm64-v8a dengan OpenCV 4.9 + OkHttp, ditandatangani `debug-keystore.p12` yang dikomit agar identitas tanda tangan stabil antar rilis (`6a6c63d3225a837726e20f912475db95e58d6e909c0ab8d7ae2dc0a05d8b11cb`), lalu diunggah sebagai artifact `chess-board-agent-arm64-apk`.
 
 ## Riwayat rilis
 
@@ -85,10 +84,10 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | v1.0.61 (arsip) | Drag 650→200 ms; rilis ini keliru dibangun dari basis v1.0.42 (`versionCode 45`), bukan kelanjutan v1.0.60 → diarsipkan di `archive/stale-main-68af686` |
 | v1.0.62 | Por dari v1.0.61 hanya durasi drag 200 ms ke jalur v1.0.60; klasifier warna APK & STB menerima bidak Hitam pada highlight hangat lewat skor `deltaB + 0.75*deltaR < -65` (akar `d8:W/B` → STALL 10:13) |
 | STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move` (digantikan v1.0.63); replay `play` saat hello hanya pada reconnect terkalibrasi |
-| v1.0.63 + STB | Settling dipindah ke APK: `stableSeq`/`noteStable()` mewajibkan 2 screenshot `previewSeq` berbeda okupansi identik (`stableCount >= 2`), menghilangkan `c8f5` frame perantara gajah `c8→g4`. Frame pembuktinya di-upload `POST /frame` dengan `X-Frame-Seq` sebelum klaim `seq` dikirim; STB menghapus `_opponent_settled()`/`note_frame()`, memakai `wait_frame_seq()` + `X-Frame-Seq` dan mem-pruning `tolerant_destination_flip()` bila basis beda >5 petak. `DET → lawan:` kembali ~0 dtk tanpa `DITOLAK settling` |
+| v1.0.63 + STB | Settling dipindah ke APK: `stableSeq`/`noteStable()` mewajibkan 2 screenshot `previewSeq` berbeda okupansi identik (`stableCount >= 2`), menghilangkan `c8f5` frame perantara gajah `c8→g4`. Frame pembuktinya di-upload `POST /frame` dengan `X-Frame-Seq` sebelum klaim `seq` dikirim; STB menghapus `_opponent_settled()`/`note_frame()`, memakai `wait_frame_seq()` + `X-Frame-Seq` dan mem-pruning `tolerant_destination_flip()` bila basis beda >5 petak. `DET → lawan:` di log bridge 0 dtk (0,6–0,9 dtk dari `phone_t` HP), 0 `DITOLAK settling` |
 | STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
 | STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` tanpa play buta |
-| STB (kalibrasi tertunda) | `calibrate` yang ditahan saat `hello` dikirim sekali pasca-resync 64/64; `POST /play` `held:true` sampai calibrate terkirim (akar `not calibrated` → 3 retry gagal setelah over-install APK) |
+| STB (`d02abf2`, kalibrasi tertunda) | `calibrate` yang ditahan saat `hello` dikirim sekali pasca-resync 64/64; `POST /play` `held:true` sampai calibrate terkirim (akar `not calibrated` → 3 retry gagal setelah over-install APK) |
 
 Rincian troubleshooting & riwayat akar bug: [`stb/docs/operasional.md`](stb/docs/operasional.md).
 
@@ -114,7 +113,7 @@ Rincian troubleshooting & riwayat akar bug: [`stb/docs/operasional.md`](stb/docs
 | `.../AgentSettings.java`, `OverlayController.java` | preferensi & overlay persisten Start/Stop |
 | `app/src/test/.../BoardDetectorMathTest.java`, `.../ChessRulesTest.java` | tes matematika warp/klasifikasi, perft & UCI |
 | `stb/bridge.py`, `stb/board_geom.py`, `stb/board_occ.py` | agent bridge WebSocket + otoritas FEN/quad + okupansi 64/64 |
-| `stb/diag.py`, `stb/test_end_to_end.py`, `stb/verify_*.py` | diagnostik & verifikasi kalibrasi |
+| `stb/diag.py`, `stb/test_end_to_end.py`, `stb/verify_calibration.py` | diagnostik & verifikasi kalibrasi |
 | `stb/mi17_webview_bridge.py`, `stb/mi17_engine_loop.py` | klien WS CDP + loop otomatis iQOO ↔ STB ↔ Mi 17 |
 | `stb/cdp_direct.c`, `stb/module/` | forwarder TCP→DevTools tanpa log + paket modul KernelSU `mi17_cdp_direct` |
 | `stb/chess-bridge.service`, `stb/chess-engine.service` | unit systemd auto-start bridge + engine loop |

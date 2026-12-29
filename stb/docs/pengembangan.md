@@ -12,15 +12,15 @@ Mulai dari `docs/README.md`, lalu dokumen per komponen yang relevan. Dokumen ini
 | Unit systemd aktif | `/etc/systemd/system/chess-{bridge,engine}.service` | `stb/chess-{bridge,engine}.service` |
 | Sumber APK agen iQOO | — | `app/src/main/java/com/fajar/chessagent/` |
 | Aset WebView Mi 17 | `/tmp/opencode/chess-agent/mi17_index.html`, `mi17_engine.js`, `/tmp/opencode/stockfish_apk.js` | sumber di repo `chess-vs-cpu-android` |
-| Artefak APK terbaru | `/tmp/opencode/apk_v1060/app-arm64-v8a-debug.apk` | rilis GitHub `v1.0.60` |
+| Artefak APK terbaru | `/root/tmp/opencode/chess-v1063-apk/chess-board-agent-arm64-apk/app-arm64-v8a-debug.apk` | rilis GitHub `v1.0.63` |
 
-Repo: `fajarnsp4-svg/chess-board-agent-android`, branch `master`.
+Repo: `fajarnsp4-svg/chess-board-agent-android`, `main` = `master`.
 
 ## Alur perubahan & rilis APK
 
 1. Edit Java di `app/src/main/java/com/fajar/chessagent/`, perbarui `APP_VERSION` (`AgentController.java`), `versionName`/`versionCode` (`app/build.gradle`), dan dokumentasi `README.md` + `stb/docs/`.
 2. Sinkronkan `stb/*.py` dan `stb/chess-*.service` bila ada perubahan STB; jalankan `python3 -m py_compile stb/*.py`.
-3. `git add -A && git commit && git push origin master` → CI `.github/workflows/build-apk.yml` menjalankan `gradle testDebugUnitTest`, `gradle assembleDebug`, dan mengunggah artifact `chess-board-agent-arm64-apk`.
+3. `git add -A && git commit && git push origin main` → CI `.github/workflows/build-apk.yml` menjalankan `gradle testDebugUnitTest`, `gradle assembleDebug`, dan mengunggah artifact `chess-board-agent-arm64-apk`.
 4. `gh run list --limit 1` → `gh run watch <id> --exit-status` → `gh run download <id> -n chess-board-agent-arm64-apk -D /tmp/opencode/apk_v10XX`.
 5. Verifikasi sertifikat APK v2 (pair `0x7109871a` → signer → `signed_data` → `certificates`) tetap `6A:6C:63:D3:22:5A:83:77:26:E2:0F:91:24:75:DB:95:E5:8D:6E:90:9C:0A:B8:D7:AE:2D:C0:A0:5D:8B:11:CB`, lalu `gh release create v1.0.XX <apk> --title ... --notes ...`.
 6. Over-install APK di iQOO, lalu tekan **Start agen**. Selama sertifikat sama, izin Accessibility/Overlay/MediaProjection tetap tersimpan.
@@ -43,5 +43,6 @@ Repo: `fajarnsp4-svg/chess-board-agent-android`, branch `master`.
 - [ ] `agent:false` membuat engine loop tidur tanpa menyentuh CDP.
 - [ ] `hello` menahan FEN 1-ply basi, replay bestmove `<20 dtk`, dan `opponent_move` menerima klaim agen 64/64 = `prev + uci`.
 - [ ] Loop tangkap iQOO memiliki watchdog `shotSeq` dan `awaitingBoard`.
+- [ ] Settling 2 screenshot `previewSeq` berbeda tetap di APK; `POST /frame` + `X-Frame-Seq` mengirim byte JPEG yang sama dengan yang diklasifikasikan, tanpa gerbang settling di bridge.
 - [ ] Sertifikat APK tetap sama agar over-install aman.
 - [ ] `stb/docs/*.md` di STB dan repo sinkron.
