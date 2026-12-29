@@ -2,7 +2,7 @@
 
 APK agen catur **tanpa root** yang membaca papan dari layar app catur lain, membuktikan langkah lawan dari okupansi fisik 64 petak, lalu mengeksekusi langkah balasan lewat gestur aksesibilitas. Bekerja bersama **STB agent bridge** dan **Mi 17** yang menjalankan `com.fajar.catur` (WebView + Stockfish 19 Full).
 
-Versi: **1.0.62** (`versionCode 63`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
+Versi: **1.0.63** (`versionCode 64`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
 > `main` dan `master` adalah satu jalur yang sama. Tag `archive/stale-main-68af686` menyimpan rilis v1.0.61 yang dibangun dari source lama (basis v1.0.42, `versionCode 45`) dan tidak dipakai.
@@ -19,10 +19,10 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 ```
 
 - **iQOO (non-root)**: agen memetakan 4 sudut papan (quad otoritatif dari STB) ke grid 8×8, membaca okupansi deterministik 64/64 memakai kanal B + Laplacian dengan konfirmasi kanal R (identik dengan `BoardDetector.occFromBlue`), lalu mencocokkan papan teramati ke **satu langkah legal** dari FEN. Rokade, en passant, dan promosi terwakili otomatis; tidak bergantung pada OCR atau animasi.
-- **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json`. `opponent_move` wajib dibuktikan 2 frame identik (settling) sebelum mengubah state; `calibrate` dikirim hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64; bila ditahan saat `hello` karena FEN disk belum 64/64, calibrate dikirim sekali segera setelah `resync` membuktikan 64/64 dan `POST /play` ditahan sampai saat itu. Mismatch menetap ≤2 petak akibat highlight ditahan sebagai HOLD highlight-tolerant; state otoritatif tidak ditebak dari frame <64/64.
+- **STB**: satu sumber kebenaran FEN, geometri (`quad`), dan orientasi (`viewSide`). FEN otoritatif hanya berubah lewat bukti okupansi fisik 64/64, dipersistenkan ke `bridge_state.json`. Sejak v1.0.63, **settling ada di APK** (2 screenshot `previewSeq` berbeda okupansi identik), dan APK meng-upload frame pembuktinya lewat `POST /frame` dengan header `X-Frame-Seq` sebelum mengirim `played`/`opponent_move` membawa `seq` yang sama; STB memverifikasi langsung dari cache frame itu tanpa round-trip `snapshot` maupun gerbang settling tambahan. `calibrate` dikirim hanya bila agen belum terkalibrasi / quad atau orientasi basi / FEN tak terbukti 64/64; bila ditahan saat `hello` karena FEN disk belum 64/64, calibrate dikirim sekali segera setelah `resync` membuktikan 64/64 dan `POST /play` ditahan sampai saat itu. Mismatch menetap ≤2 petak akibat highlight ditahan sebagai HOLD highlight-tolerant; state otoritatif tidak ditebak dari frame <64/64.
 - **Mi 17**: `stb/mi17_engine_loop.py` menyinkronkan FEN dari iQOO ke WebView lewat WS CDP langsung, menjalankan Stockfish 19 Full, lalu meneruskan `bestmove` ke bridge sebagai `POST /play`. `com.fajar.catur` wajib tepat satu instance foreground (`onPause()` mematikan Stockfish); sinkron FEN tidak pernah mengisi `moveHistory` dengan state palsu, dan fase pembukaan dihitung dari `fullmove_number` lewat `window.__fenPly` yang dipinjamkan hanya selama `sfPlan()`.
 
-## Pemakaian (v1.0.62)
+## Pemakaian (v1.0.63)
 
 1. **Install / over-install APK** dari rilis GitHub (tanda tangan tetap → izin tetap tersimpan). Atau build via **Actions → Build Agent APK** → unduh artifact `chess-board-agent-arm64-apk`.
 2. Di STB, bridge + engine loop berjalan otomatis lewat systemd (`stb/chess-bridge.service`, `stb/chess-engine.service`, `Restart=always`, aktif saat boot):
@@ -43,14 +43,14 @@ Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 | --- | --- | --- |
 | HP → STB | `hello` | `role`, `fen`, `side`, `calibrated`, `quad`, `viewSide` |
 | HP → STB | `get_fen` | minta FEN otoritatif |
-| HP → STB | `opponent_move` | `uci`, `fen` (sesudah langkah lawan), `confidence` |
-| HP → STB | `played` / `status` / `error` / `desync` | bukti eksekusi & diagnostik; `desync` memicu `resync` |
+| HP → STB | `opponent_move` | `uci`, `fen` (sesudah langkah lawan), `confidence`, `seq` (v1.0.63: `previewSeq` frame pembuktinya) |
+| HP → STB | `played` / `status` / `error` / `desync` | bukti eksekusi & diagnostik; `played` juga membawa `seq`; `desync` memicu `resync` |
 | STB → HP | `play` | `uci` langkah yang harus dijalankan agen (replay sekali saat hello, hanya pada reconnect terkalibrasi & bestmove < 20 dtk) |
 | STB → HP | `resync` / `fen` / `side` | FEN otoritatif paksa & sisi agen |
 | STB → HP | `calibrate` | `quad`, `fen`, `side`, `viewSide` otoritatif (bila agen belum terkalibrasi / quad atau orientasi basi) |
-| STB → HP | `snapshot` / `diag` | minta frame konfirmasi settling / diagnostik |
+| STB → HP | `snapshot` / `diag` | minta upload ulang `lastFrame` cache (frame basi / diagnostik), bukan settling |
 
-HTTP di port yang sama: `GET /state`, `POST /play` `{"uci":"e2e4"}`, `POST /side`, `POST /fen`.
+HTTP di port yang sama: `GET /state`, `POST /play` `{"uci":"e2e4"}`, `POST /side`, `POST /fen`, serta `POST /frame` (byte JPEG q72 + header `X-Frame-Seq` dari APK v1.0.63).
 
 ## Opsi engine = APK `com.fajar.catur` di Mi 17 (WS CDP langsung)
 
@@ -84,7 +84,8 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `master`/`main`:
 | v1.0.60 | Auto-kalibrasi instan saat `Start agen` (tanpa delay 3,4 dtk) |
 | v1.0.61 (arsip) | Drag 650→200 ms; rilis ini keliru dibangun dari basis v1.0.42 (`versionCode 45`), bukan kelanjutan v1.0.60 → diarsipkan di `archive/stale-main-68af686` |
 | v1.0.62 | Por dari v1.0.61 hanya durasi drag 200 ms ke jalur v1.0.60; klasifier warna APK & STB menerima bidak Hitam pada highlight hangat lewat skor `deltaB + 0.75*deltaR < -65` (akar `d8:W/B` → STALL 10:13) |
-| STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move`; replay `play` saat hello hanya pada reconnect terkalibrasi |
+| STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move` (digantikan v1.0.63); replay `play` saat hello hanya pada reconnect terkalibrasi |
+| v1.0.63 + STB | Settling dipindah ke APK: `stableSeq`/`noteStable()` mewajibkan 2 screenshot `previewSeq` berbeda okupansi identik (`stableCount >= 2`), menghilangkan `c8f5` frame perantara gajah `c8→g4`. Frame pembuktinya di-upload `POST /frame` dengan `X-Frame-Seq` sebelum klaim `seq` dikirim; STB menghapus `_opponent_settled()`/`note_frame()`, memakai `wait_frame_seq()` + `X-Frame-Seq` dan mem-pruning `tolerant_destination_flip()` bila basis beda >5 petak. `DET → lawan:` kembali ~0 dtk tanpa `DITOLAK settling` |
 | STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
 | STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` tanpa play buta |
 | STB (kalibrasi tertunda) | `calibrate` yang ditahan saat `hello` dikirim sekali pasca-resync 64/64; `POST /play` `held:true` sampai calibrate terkirim (akar `not calibrated` → 3 retry gagal setelah over-install APK) |

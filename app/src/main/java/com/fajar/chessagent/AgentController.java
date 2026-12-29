@@ -25,7 +25,7 @@ import org.opencv.imgproc.Imgproc;
  */
 public final class AgentController {
     /** Versi rilis untuk telemetri [DIAG] (sinkron dengan app/build.gradle). */
-    public static final String APP_VERSION = "1.0.62";
+    public static final String APP_VERSION = "1.0.63";
 
     public interface StatusListener {
         void onStatus(String message);
@@ -56,6 +56,9 @@ public final class AgentController {
     private volatile BoardDetector.Signature prevSig; // frame sebelumnya (deteksi animasi)
     private volatile String stableCandidate = null;
     private volatile int stableCount = 0;
+    /** previewSeq terakhir yang dihitung ke stableCount; mencegah 2 panggilan
+     *  pada bitmap cache yang sama (MediaProjection) dianggap 2 screenshot. */
+    private volatile long stableSeq = -1;
     private volatile int motionStable = 0;
     private volatile String pendingFen = null;   // FEN terbaru dari STB untuk auto-kalibrasi
     private volatile String pendingSide = null;  // sisi eksplisit dari STB untuk kalibrasi
@@ -91,8 +94,7 @@ public final class AgentController {
             lastSig = BoardDetector.frameSignature(rgba, logical);
             lastOcc = BoardDetector.occupancy(rgba, logical);
             prevSig = null;
-            stableCandidate = null;
-            stableCount = 0;
+            resetStable();
             motionStable = 0;
         } catch (Throwable ignored) { } finally { rgba.release(); }
     }
@@ -132,8 +134,7 @@ public final class AgentController {
         c.whiteBottom = wb;
         c.autoCalRequest = false;
         synchronized (c.lock) {
-            c.stableCandidate = null;
-            c.stableCount = 0;
+            c.resetStable();
             c.motionStable = 0;
             if (fen != null && !fen.isEmpty()) {
                 try {
@@ -405,6 +406,17 @@ public final class AgentController {
 
     /** Kirim frame terakhir ke STB (POST /frame) untuk diagnostik visual deteksi papan. */
     private static void uploadDebugFrame(Context ctx, android.graphics.Bitmap bmp) {
+        uploadDebugFrame(ctx, bmp, ScreenCaptureService.previewSeq, null);
+    }
+
+    /**
+     * Upload byte JPEG persis yang diklasifikasikan ke STB dengan identitas
+     * X-Frame-Seq = previewSeq. `onDone` (bila ada) dikirim setelah STB
+     * menyimpan frame itu, sehingga klaim played/opponent_move dengan seq
+     * yang sama tak pernah mendahului bukti fisiknya (WS & HTTP = 2 koneksi).
+     */
+    private static void uploadDebugFrame(Context ctx, android.graphics.Bitmap bmp,
+                                         long seq, Runnable onDone) {
         AgentController c = instance;
         if (c == null || c.stbUrl == null) return;
         String url = c.stbUrl;
@@ -417,14 +429,20 @@ public final class AgentController {
             bos.close();
             okhttp3.RequestBody body = okhttp3.RequestBody.create(
                     okhttp3.MediaType.parse("image/jpeg"), jpg);
-            okhttp3.Request req = new okhttp3.Request.Builder().url(httpUrl).post(body).build();
+            okhttp3.Request req = new okhttp3.Request.Builder().url(httpUrl)
+                    .addHeader("X-Frame-Seq", Long.toString(seq)).post(body).build();
             c.client.newCall(req).enqueue(new okhttp3.Callback() {
-                @Override public void onFailure(okhttp3.Call call, java.io.IOException e) { }
+                @Override public void onFailure(okhttp3.Call call, java.io.IOException e) {
+                    if (onDone != null) onDone.run();
+                }
                 @Override public void onResponse(okhttp3.Call call, okhttp3.Response resp) {
                     resp.close();
+                    if (onDone != null) onDone.run();
                 }
             });
-        } catch (Throwable ignored) { }
+        } catch (Throwable ignored) {
+            if (onDone != null) onDone.run();
+        }
     }
 
     private static void toast(Context ctx, String msg) {
@@ -534,8 +552,7 @@ public final class AgentController {
                 c.whiteBottom = whiteBottom;
                 c.lastOcc = m.occ.clone();
                 c.lastSig = sig;
-                c.stableCandidate = null;
-                c.stableCount = 0;
+                c.resetStable();
                 c.state = ref;
                 c.awaitingBoard = false;
                 c.awaitingSince = 0;
@@ -697,7 +714,10 @@ public final class AgentController {
 
     /** Byte JPEG q72 yang SAMA PERSIS dengan yang di-upload ke STB (POST /frame). */
     private static byte[] previewJpegBytes() {
-        android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+        return previewJpegBytes(ScreenCaptureService.lastFrame);
+    }
+
+    private static byte[] previewJpegBytes(android.graphics.Bitmap bmp) {
         if (bmp == null) return null;
         try {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
@@ -716,7 +736,11 @@ public final class AgentController {
      * diklasifikasikan STB (cv2.imread pada last_frame.jpg).
      */
     private static Mat previewMatForCalibration() {
-        byte[] jpg = previewJpegBytes();
+        return previewMatForCalibration(ScreenCaptureService.lastFrame);
+    }
+
+    private static Mat previewMatForCalibration(android.graphics.Bitmap bmp) {
+        byte[] jpg = previewJpegBytes(bmp);
         if (jpg == null) return null;
         android.graphics.Bitmap dec = android.graphics.BitmapFactory.decodeByteArray(jpg, 0, jpg.length);
         if (dec == null) return null;
@@ -783,6 +807,37 @@ public final class AgentController {
             for (int i = 0; i + 1 < kv.length; i += 2) o.put(kv[i], kv[i + 1]);
             sendRaw(o.toString());
         } catch (Exception ignored) { }
+    }
+
+    /** Kirim klaim yang membawa `seq` frame pembuktinya, setelah frame itu di-upload. */
+    private void sendAfterFrame(long seq, android.graphics.Bitmap bmp,
+                                String type, String... kv) {
+        final String json;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("type", type);
+            for (int i = 0; i + 1 < kv.length; i += 2) o.put(kv[i], kv[i + 1]);
+            o.put("seq", seq);
+            json = o.toString();
+        } catch (Exception ignored) { return; }
+        Runnable claim = () -> sendRaw(json);
+        if (bmp != null) uploadDebugFrame(app, bmp, seq, claim);
+        else claim.run();
+    }
+
+    /** Hitung kestabilan kandidat hanya antar previewSeq BERBEDA (screenshot asli). */
+    private void resetStable() {
+        stableCandidate = null;
+        stableCount = 0;
+        stableSeq = -1;
+    }
+
+    private int noteStable(String candidate, long seq) {
+        if (seq == stableSeq) return stableCount;
+        stableSeq = seq;
+        if (candidate.equals(stableCandidate)) stableCount++;
+        else { stableCandidate = candidate; stableCount = 1; }
+        return stableCount;
     }
 
     private void sendRaw(String json) {
@@ -944,8 +999,7 @@ public final class AgentController {
         playRetryStage = 0;
         awaitingBoard = true;
         awaitingSince = System.currentTimeMillis();
-        stableCount = 0;
-        stableCandidate = null;
+        resetStable();
         motionStable = 0;
         performPlayGesture(move, this.whiteBottom, false);
     }
@@ -1005,16 +1059,21 @@ public final class AgentController {
      * mengklasifikasikannya menghasilkan 59/64 sementara STB membaca 64/64.
      */
     private void processFrame(Mat rgba, int w, int h) {
-        Mat frame = previewMatForCalibration();
+        // Tangkap pasangan (bitmap, previewSeq) SEKALIGUS: dua sumber frame
+        // (MediaProjection & a11y) bisa memperbarui lastFrame dari thread lain.
+        final android.graphics.Bitmap bmp = ScreenCaptureService.lastFrame;
+        final long seq = ScreenCaptureService.previewSeq;
+        Mat frame = previewMatForCalibration(bmp);
         if (frame == null) return;
         try {
-            processCanonicalFrame(frame);
+            processCanonicalFrame(frame, seq, bmp);
         } finally {
             frame.release();
         }
     }
 
-    private void processCanonicalFrame(Mat frame) {
+    private void processCanonicalFrame(Mat frame, long frameSeq,
+                                       android.graphics.Bitmap frameBmp) {
         Mat rgba = frame;
         int w = frame.width(), h = frame.height();
         // Kalibrasi HANYA dari quad otoritatif STB, tanpa deteksi sudut lokal.
@@ -1070,8 +1129,7 @@ public final class AgentController {
                     awaitingSince = 0;
                     pendingPlayMove = null;
                     playRetryStage = 0;
-                    stableCandidate = null;
-                    stableCount = 0;
+                    resetStable();
                     motionStable = 0;
                     lastSig = sig;
                     lastOcc = occ;
@@ -1116,9 +1174,7 @@ public final class AgentController {
                             : uniqueMoveFromOccupancy(after, occ);
                     if (noReply || om != null) {
                         String proof = mv.uci() + (om != null ? "/" + om.uci() : "");
-                        if (proof.equals(stableCandidate)) stableCount++;
-                        else { stableCandidate = proof; stableCount = 1; }
-                        if (stableCount >= 2) {
+                        if (noteStable(proof, frameSeq) >= 2) {
                             char mover = ChessRules.EMPTY;
                             if (om != null) {
                                 mover = after.board[om.from];
@@ -1131,16 +1187,17 @@ public final class AgentController {
                             playRetryStage = 0;
                             lastSig = sig;
                             lastOcc = occ;
-                            stableCandidate = null;
-                            stableCount = 0;
+                            resetStable();
                             motionStable = 0;
-                            send("played", "uci", mv.uci(), "fen", state.toFen(), "ok", "true");
+                            sendAfterFrame(frameSeq, frameBmp, "played", "uci", mv.uci(),
+                                    "fen", state.toFen(), "ok", "true");
                             status("Papan sesuai: " + mv.uci().toUpperCase()
                                     + " (okupansi 64/64)");
                             if (om != null) {
                                 if (mover != ChessRules.EMPTY)
                                     setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
-                                send("opponent_move", "uci", om.uci(), "fen",
+                                sendAfterFrame(frameSeq, frameBmp, "opponent_move",
+                                        "uci", om.uci(), "fen",
                                         state.toFen(), "confidence", "1.00");
                                 status("Terdeteksi langkah lawan: "
                                         + om.uci().toUpperCase() + " (frame verifikasi, 64/64)");
@@ -1176,8 +1233,7 @@ public final class AgentController {
                     playRetryStage = 0;
                     lastSig = sig;
                     lastOcc = occ;
-                    stableCandidate = null;
-                    stableCount = 0;
+                    resetStable();
                     motionStable = 0;
                     status("Gestur gagal mengubah papan; minta resync FEN dari STB");
                     send("desync", "observed", mv != null ? mv.uci() : "");
@@ -1197,20 +1253,22 @@ public final class AgentController {
                 }
                 lastSig = sig;
                 lastOcc = occ;
-                stableCandidate = null;
-                stableCount = 0;
+                resetStable();
                 return;
             }
 
             ChessRules.Move chosen = uniqueMoveFromOccupancy(state, occ);
             if (chosen != null) {
                 String uci = chosen.uci();
-                if (uci.equals(stableCandidate)) stableCount++;
-                else { stableCandidate = uci; stableCount = 1; }
-                // Bukti 64/64 + tepat satu langkah legal sudah deterministik;
-                // frame pertama yang memenuhi langsung dilaporkan (target <2 dtk).
-                // Guard stabilitas ada pada background global-median & 8 dtk cooldown.
-                if (stableCount >= 1) {
+                // Dua screenshot previewSeq BERBEDA harus membuktikan okupansi
+                // & uci yang sama sebelum melapor. v1.0.62 memakai stableCount>=1
+                // → gajah c8→g4 yang sempat diam di f5 (juga legal c8f5) terkirim
+                // sebagai c8f5, lalu bridge butuh 8–18 dtk self-heal/resync untuk
+                // memulihkannya. Karena processCanonicalFrame jalan sekali per
+                // screenshot baru (~0,3–0,8 dtk), ini +1 periode screenshot saja;
+                // frame pembuktinya di-upload ke STB dengan X-Frame-Seq = frameSeq
+                // sebelum klaim dikirim, jadi bridge tak butuh snapshot settling.
+                if (noteStable(uci, frameSeq) >= 2) {
                     char mover;
                     synchronized (lock) {
                         mover = state.board[chosen.from];
@@ -1220,19 +1278,18 @@ public final class AgentController {
                         setAgentSide(ChessRules.isWhite(mover) ? "b" : "w");
                     lastSig = sig;
                     lastOcc = occ;
-                    stableCandidate = null;
-                    stableCount = 0;
+                    resetStable();
                     status("Terdeteksi langkah lawan: " + chosen.uci().toUpperCase()
                             + " (okupansi deterministik, 64/64)");
-                    send("opponent_move", "uci", chosen.uci(), "fen", currentFen(),
+                    sendAfterFrame(frameSeq, frameBmp, "opponent_move",
+                            "uci", chosen.uci(), "fen", currentFen(),
                             "confidence", "1.00");
                 }
             } else {
                 // Ambigu / tak cocok tepat satu langkah legal: JANGAN menebak dan
                 // JANGAN menelan perubahan ke baseline. Minta FEN otoritatif dari STB
                 // (cooldown 8 dtk); resync akan menyetel ulang state + baseline.
-                stableCandidate = null;
-                stableCount = 0;
+                resetStable();
                 long now = System.currentTimeMillis();
                 if (now - lastStatusAt > 2500) {
                     lastStatusAt = now;

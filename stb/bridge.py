@@ -63,9 +63,12 @@ DESYNC_RETRY_LIMIT = 2
 DESYNC_WINDOW_S = 30.0
 # Catatan 20:28: gerbang 2-frame untuk pion di sisi STB DICABUT: agen diam
 # setelah mengirim opponent_move, sehingga frame ke-2 baru tiba ~30 dtk
-# kemudian (e4e5 mandek 40 dtk). Deteksi double-push mid-animasi harus
-# diselesaikan di agen iQOO (2 frame stabil sebelum opponent_move), bukan
-# dengan menahan semua langkah pion di bridge.
+# kemudian (e4e5 mandek 40 dtk). Deteksi double-push mid-animasi diselesaikan
+# di agen iQOO (v1.0.63: 2 screenshot previewSeq berbeda okupansi identik
+# sebelum opponent_move/played, lalu frame itu di-upload ke STB dengan header
+# X-Frame-Seq = seq yang sama). Bridge TIDAK menunggu settling lagi: klaim
+# tiba setelah bukti fisiknya ada di last_frame.jpg, jadi verifikasi 64/64
+# memakai cache frame yang sama tanpa snapshot/round-trip tambahan.
 # Riwayat FEN otoritatif dipersistenkan ke disk. Tanpa ini, setiap restart bridge
 # mengosongkan state → hello agen membawa FEN basi → authoritative_fen tak punya
 # basis legal untuk membuktikan posisi fisik → deadlock resync kosong berjam-jam.
@@ -204,6 +207,9 @@ def fresh_occupancy(b, timeout=0.45, force_new=False):
     # force_new: selalu minta frame lebih baru (recheck `opponent_move`).
     if (not force_new) and age < 0.75 and cache and cache[0] == mtime0 and mtime0 > 0:
         return cache[1]
+    # v1.0.63: POST /frame langsung mengisi _occ_cache dari byte yang baru
+    # di-upload, sehingga klaim `seq` memakai cache itu tanpa snapshot/timeout.
+    # Frame basi / belum ada tetap meminta snapshot baru (termasuk saat mtime0=0).
     if force_new or age >= 0.75:
         try:
             send_text(arena, {"type": "snapshot"})
@@ -349,6 +355,12 @@ def tolerant_destination_flip(base, obs):
     try:
         board = chess.Board(base)
     except ValueError:
+        return None
+    # Satu langkah legal mengubah okupansi paling banyak 4 petak (rokade),
+    # dan hasil akhir harus beda tepat 1 petak dari obs → bila base beda
+    # >5 petak, tak ada langkah yang bisa memenuhi. Pruning EKSAK: langsung
+    # lewati basis jauh (posisi awal / riwayat lama) tanpa ~30 board.copy().
+    if sum(a != c for a, c in zip(board_occ.expected(base), obs)) > 5:
         return None
     found = []
     for m in board.legal_moves:
@@ -502,10 +514,10 @@ class Bridge:
         self.pending_play_ts = 0.0
         self.pending_play_fen = None
         self.play_confirmed_uci = None
-        # Konfirmasi settling 2 frame identik untuk opponent_move (lihat
-        # _opponent_settled); frame tengah drag bisa 64/64 tapi posisi antara.
-        self._prev_frame_obs = None
-        self._settled_obs = None
+        # Identitas frame fisik terakhir yang disimpan POST /frame (X-Frame-Seq
+        # dari previewSeq APK). Dipakai mencocokkan klaim played/opponent_move
+        # dengan byte JPEG yang tepat tanpa meminta snapshot tambahan.
+        self.frame_seq = None
         # Kirim calibrate sekali per koneksi WebSocket arena baru: instance agen
         # yang baru Start selalu butuh quad + FEN + viewSide otoritatif, walau
         # SharedPreferences-nya sudah menyimpan kalibrasi yang valid.
@@ -690,66 +702,28 @@ class Bridge:
                   % (uci, got_place), flush=True)
         return confirmed
 
-    def note_frame(self):
-        """Catat okupansi frame baru; settled bila 2 frame berurutan identik."""
-        try:
-            obs = fresh_occupancy(self)
-        except Exception:
-            return
-        if obs is None:
-            return
-        with self.lock:
-            if getattr(self, "_prev_frame_obs", None) == obs:
-                self._settled_obs = obs
-            self._prev_frame_obs = obs
-            fen = self.state.get("fen")
-            self.state_proven = bool(fen) and (
-                fen_matches(fen, obs)[0] == 64 or fen_matches(fen, obs[::-1])[0] == 64)
+    def wait_frame_seq(self, seq, timeout=0.35):
+        """Tunggu singkat sampai POST /frame dengan X-Frame-Seq == seq tiba.
 
-    def _opponent_settled(self):
-        """True bila okupansi dibuktikan 2 frame identik (bukan animasi drag).
-
-        Kasus 02:15:00: pion d7→d5 lewat d6 menghasilkan frame 64/64 yang
-        tampak seperti d7d6 legal; 1 dtk kemudian frame settling membuktikan
-        d7d5. Terima opponent_move HANYA bila 2 frame berurutan sama, atau
-        snapshot konfirmasi berikutnya menghasilkan okupansi identik.
+        APK v1.0.63 meng-upload byte JPEG yang diklasifikasikan sebelum
+        mengirim played/opponent_move dengan `seq` = previewSeq yang sama.
+        WS dan HTTP lewat 2 koneksi sehingga urutan tiba bisa terbalik beberapa
+        ms; ini TIDAK mengirim snapshot (snapshot = lastFrame cache, bukan frame
+        baru) dan tidak menahan reader lebih lama dari yang diperlukan.
+        APK lama tanpa `seq` langsung lolos dan memakai jalur fresh_occupancy.
         """
-        obs0 = fresh_occupancy(self)
-        if obs0 is None:
-            return False
-        with self.lock:
-            if getattr(self, "_settled_obs", None) == obs0:
-                return True
-            arena = self.arena
-        if arena is None:
-            return False
+        if seq is None:
+            return True
         try:
-            mtime0 = os.path.getmtime(FRAME_PATH) if os.path.exists(FRAME_PATH) else 0
-        except OSError:
-            mtime0 = 0
-        try:
-            send_text(arena, {"type": "snapshot"})
-        except Exception as e:
-            print("[bridge] snapshot settling gagal:", e, flush=True)
-            return False
-        deadline = time.time() + 1.2
-        fresh = False
+            seq = int(seq)
+        except (TypeError, ValueError):
+            return True
+        deadline = time.time() + timeout
         while time.time() < deadline:
-            try:
-                if os.path.exists(FRAME_PATH) and os.path.getmtime(FRAME_PATH) > mtime0:
-                    fresh = True
-                    break
-            except OSError:
-                pass
-            time.sleep(0.04)
-        if not fresh:
-            return False
-        obs1 = fresh_occupancy(self)
-        with self.lock:
-            self._prev_frame_obs = obs1
-            if obs1 == obs0:
-                self._settled_obs = obs1
-                return True
+            with self.lock:
+                if self.frame_seq == seq:
+                    return True
+            time.sleep(0.01)
         return False
 
     def play_for(self, fen, source="opponent"):
@@ -1400,11 +1374,10 @@ class Bridge:
         elif typ == "opponent_move":
             uci = obj.get("uci")
             claimed_opp = obj.get("fen")
-            if not self._opponent_settled():
+            if not self.wait_frame_seq(obj.get("seq")):
                 print("[bridge] lawan", uci,
-                      "DITOLAK (frame belum settling 2x; kemungkinan animasi drag)",
+                      "frame seq", obj.get("seq"), "belum tiba; verifikasi frame terakhir",
                       flush=True)
-                return
             with self.lock:
                 prev = self.state.get("fen")
             # Agen hanya memancarkan opponent_move setelah okupansi deterministik
@@ -1592,6 +1565,10 @@ class Bridge:
                 send_text(sock, {"type": "fen", "fen": ""})
         elif typ in ("played", "status", "error"):
             if typ == "played":
+                if not self.wait_frame_seq(obj.get("seq")):
+                    print("[bridge] played", obj.get("uci"),
+                          "frame seq", obj.get("seq"), "belum tiba; verifikasi frame terakhir",
+                          flush=True)
                 fen = self.authoritative_fen(obj.get("fen"), "played")
                 if fen:
                     with self.lock:
@@ -1664,8 +1641,24 @@ class Handler(socketserver.BaseRequestHandler):
                 try:
                     with open(FRAME_PATH, "wb") as f:
                         f.write(body[:length])
-                    print("[bridge] frame disimpan:", len(body[:length]), "byte", flush=True)
-                    self.server.bridge.note_frame()
+                    seq_hdr = headers.get("x-frame-seq")
+                    if seq_hdr is not None:
+                        try:
+                            with self.server.bridge.lock:
+                                self.server.bridge.frame_seq = int(seq_hdr)
+                        except ValueError:
+                            pass
+                    print("[bridge] frame disimpan:", len(body[:length]), "byte seq=",
+                          seq_hdr, flush=True)
+                    # Segarkan state_proven dari frame yang baru disimpan tanpa
+                    # meminta snapshot (frame ini sudah segar → cache instan).
+                    obs = fresh_occupancy(self.server.bridge)
+                    fen = self.server.bridge.state.get("fen")
+                    if obs is not None and fen:
+                        with self.server.bridge.lock:
+                            self.server.bridge.state_proven = (
+                                fen_matches(fen, obs)[0] == 64
+                                or fen_matches(fen, obs[::-1])[0] == 64)
                 except Exception as e:
                     print("[bridge] gagal simpan frame:", e, flush=True)
                 resp = b'{"ok":true}'

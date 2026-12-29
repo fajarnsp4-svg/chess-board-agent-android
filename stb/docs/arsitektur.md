@@ -52,7 +52,7 @@ Satu putaran lengkap (agen iQOO memainkan Hitam, `playerSide=w`, `cpuSide=b`):
 | --- | --- |
 | `GET /` | health check `{"ok":true,"service":"chess-board-agent-bridge"}` |
 | `GET /state` | `{fen, side, viewSide, last_opponent, last_play, clients, engine, agent}` — `agent:true` hanya bila socket arena iQOO terhubung; gate untuk engine loop |
-| `POST /frame` | upload JPEG diagnostik → `last_frame.jpg` + `authoritative_fen()` |
+| `POST /frame` | upload JPEG q72 + header `X-Frame-Seq` → `last_frame.jpg`, `frame_seq`, cache okupansi instan untuk verifikasi `played`/`opponent_move` (`seq`) |
 | `POST /play` | `{"uci":"e7e5"}` → kirim `play` ke arena (dipakai `mi17_engine_loop.py`) |
 | `POST /side`, `/calibrate`, `/fen`, `/snapshot`, `/diag` | kontrol otoritas & diagnostik |
 
