@@ -749,9 +749,15 @@ class Bridge:
             n, bad = fen_matches(fen, obs)
             if n == 64:
                 return True, obs, bad, None
+            # Toleransi highlight/artefak sama seperti authoritative_fen:
+            # 1 petak warna terbalik (mis. d8:W/B) tapi 63 petak lain cocok.
+            if n == 63 and single_color_flip(bad):
+                return True, obs, bad, "63/64+flip:%s" % bad[0]
             n2, bad2 = fen_matches(fen, obs_raw[::-1])
             if n2 == 64:
                 return True, obs_raw[::-1], bad2, None
+            if n2 == 63 and single_color_flip(bad2):
+                return True, obs_raw[::-1], bad2, "63/64+flip:%s" % bad2[0]
             return False, obs, bad, "frame %d/64 (bukan bukti stabil: %s)" % (
                 n, ", ".join(bad[:4]))
 
