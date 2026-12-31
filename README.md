@@ -5,8 +5,6 @@ APK agen catur **tanpa root** yang membaca papan dari layar app catur lain, memb
 Versi: **1.0.64** (`versionCode 65`), `arm64-v8a`, `minSdk 26`, `targetSdk 33`.
 Rilis & APK: https://github.com/fajarnsp4-svg/chess-board-agent-android/releases
 
-> `main` dan `master` adalah satu jalur yang sama. Tag `archive/stale-main-68af686` menyimpan rilis v1.0.61 yang dibangun dari source lama (basis v1.0.42, `versionCode 45`) dan tidak dipakai.
-
 > Dokumentasi lengkap seluruh sistem: [`stb/docs/README.md`](stb/docs/README.md) (salinan identik di `/root/opencode/chess-agent/docs/`).
 
 ## Arsitektur
@@ -81,22 +79,22 @@ CI GitHub Actions (`.github/workflows/build-apk.yml`) pada push `main`/`master`:
 | v1.0.56 | Watchdog `takeScreenshot` independen (`shotSeq`, 2,2 dtk) + watchdog `awaitingBoard` 12 dtk |
 | v1.0.57–v1.0.59 | Konfirmasi kanal R pada klasifikasi bidak hitam, final `DARK_R_CONFIRM = 0` + `DARK_B_OVERRIDE = -90` → highlight skak tak membalik warna bidak |
 | v1.0.60 | Auto-kalibrasi instan saat `Start agen` (tanpa delay 3,4 dtk) |
-| v1.0.61 (arsip) | Drag 650→200 ms; rilis ini keliru dibangun dari basis v1.0.42 (`versionCode 45`), bukan kelanjutan v1.0.60 → diarsipkan di `archive/stale-main-68af686` |
-| v1.0.62 | Por dari v1.0.61 hanya durasi drag 200 ms ke jalur v1.0.60; klasifier warna APK & STB menerima bidak Hitam pada highlight hangat lewat skor `deltaB + 0.75*deltaR < -65` (akar `d8:W/B` → STALL 10:13) |
+| v1.0.62 | Durasi drag 200 ms; klasifier warna APK & STB menerima bidak Hitam pada highlight hangat lewat skor `deltaB + 0.75*deltaR < -65` |
 | STB (`3c0326c`, `3643a52`) | Gerbang settling 2 frame identik untuk `opponent_move` (digantikan v1.0.63); replay `play` saat hello hanya pada reconnect terkalibrasi |
-| v1.0.63 + STB | Settling dipindah ke APK: `stableSeq`/`noteStable()` mewajibkan 2 screenshot `previewSeq` berbeda okupansi identik (`stableCount >= 2`), menghilangkan `c8f5` frame perantara gajah `c8→g4`. Frame pembuktinya di-upload `POST /frame` dengan `X-Frame-Seq` sebelum klaim `seq` dikirim; STB menghapus `_opponent_settled()`/`note_frame()`, memakai `wait_frame_seq()` + `X-Frame-Seq` dan mem-pruning `tolerant_destination_flip()` bila basis beda >5 petak. `DET → lawan:` di log bridge 0 dtk (0,6–0,9 dtk dari `phone_t` HP), 0 `DITOLAK settling` |
-| STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
-| STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` tanpa play buta |
-| STB (`d02abf2`, kalibrasi tertunda) | `calibrate` yang ditahan saat `hello` dikirim sekali pasca-resync 64/64; `POST /play` `held:true` sampai calibrate terkirim (akar `not calibrated` → 3 retry gagal setelah over-install APK) |
+| v1.0.63 + STB | Settling di APK: `stableSeq`/`noteStable()` mewajibkan 2 screenshot `previewSeq` berbeda dengan okupansi identik (`stableCount >= 2`) untuk menolak frame perantara drag. Frame pembuktinya di-upload lewat `POST /frame` + `X-Frame-Seq` sebelum klaim `seq` dikirim; STB memakai `wait_frame_seq()` + cache okupansi instan tanpa round-trip `snapshot`, dan mem-pruning `tolerant_destination_flip()` bila basis beda >5 petak |
+| STB (`86d1def`, `4bc7c01`) | Perbaiki `UnboundLocalError` pada `collect()`; hapus konfirmasi pasca-lawan 2–3 frame |
+| STB (ketahanan state) | Isolasi state uji (`CHESS_BRIDGE_STATE`/`FRAME`/`READ_ONLY`), gerbang `fen_proven` 64/64 untuk `calibrate` & sinkron Mi 17, `handle_json` tahan exception, `queued_play` lintas disconnect, deteksi `STALL` |
+| STB (`d02abf2`) | `calibrate` yang ditahan saat `hello` dikirim sekali segera setelah resync membuktikan 64/64; `POST /play` mengembalikan `held:true` sampai calibrate terkirim |
+| v1.0.64 | Default promosi lawan ke `q` saat ambiguitas promosi murni (`q/r/b/n` asal→tujuan sama, okupansi identik) di bridge + APK |
 
-Rincian troubleshooting & riwayat akar bug: [`stb/docs/operasional.md`](stb/docs/operasional.md).
+Rincian troubleshooting & riwayat perubahan: [`stb/docs/operasional.md`](stb/docs/operasional.md).
 
 ## Batasan
 
 - **Waktu berpikir Stockfish**: plafon 5 dtk (`MAX_THINK_MS`) dengan early-stop saat 3 kedalaman stabil (≥ `minD`, ≥ `minThinkMs`, spread ≤ 4 cp); ponder 10 dtk (`MAX_PONDER_MS`, 5 dtk di pembukaan).
 - **Foreground Mi 17**: `MainActivity.onPause()` menghentikan Stockfish; `com.fajar.catur` harus tepat satu instance foreground saat partai berjalan.
 - **Klasifier (v1.0.62)**: `'B'` bila `deltaB < -40` **dan** (`deltaR < 0` atau `deltaB < -90` atau `deltaB + 0.75*deltaR < -65`); rumus yang sama dipakai APK (`BoardDetector.occFromBlue`) dan STB (`board_occ.occupancy_detail`).
-- **Promosi**: agen melakukan drag ke petak tujuan; dialog pilihan bidak belum dipilih otomatis.
+- **Promosi bidak agen sendiri**: agen melakukan drag ke petak tujuan; dialog pilihan bidak belum dipilih otomatis. Promosi lawan dikenali dari okupansi 64/64 dengan default `q` bila kandidat `q/r/b/n` tak terbedakan.
 - **Anti-otomasi / FLAG_SECURE**: app yang memblokir tangkap layar atau mengabaikan gesture aksesibilitas tidak bisa dikontrol.
 - **Satu sumber kebenaran**: FEN otoritatif dipegang STB dari bukti fisik 64/64; bila keluar sinkron, `desync` → `resync` otomatis.
 

@@ -10,10 +10,7 @@ Perangkat: **iQOO `192.168.50.84`**, non-root, tanpa ADB, tidak diakses langsung
 | Versi | **1.0.64** (`versionCode 65`), `APP_VERSION` di `AgentController.java` sinkron dengan `app/build.gradle` |
 | Tanda tangan (SHA256) | `6A:6C:63:D3:22:5A:83:77:26:E2:0F:91:24:75:DB:95:E5:8D:6E:90:9C:0A:B8:D7:AE:2D:C0:A0:5D:8B:11:CB` |
 | Over-install | Kunci tetap `debug-keystore.p12`; izin Accessibility/Overlay/MediaProjection tersimpan |
-| Rilis | https://github.com/fajarnsp4-svg/chess-board-agent-android/releases/tag/v1.0.64 |
-| APK lokal | `/root/tmp/opencode/chess-v1063-apk/chess-board-agent-arm64-apk/app-arm64-v8a-debug.apk` |
-
-Rilis v1.0.61 (`68af686`) dibangun dari tag v1.0.60 yang menunjuk ke basis lama v1.0.42 (`versionCode 45`), bukan kelanjutan v1.0.60; satu-satunya perubahan sah di rilis itu (drag 650→200 ms) dipindahkan ke jalur ini.
+| Rilis | https://github.com/fajarnsp4-svg/chess-board-agent-android/releases/tag/v1.0.64 (artifact `chess-board-agent-arm64-apk`) |
 
 ## Izin & UI
 
@@ -30,7 +27,7 @@ Rilis v1.0.61 (`68af686`) dibangun dari tag v1.0.60 yang menunjuk ke basis lama 
 4. `processCanonicalFrame()`:
    - `autoCalibrate` memakai quad otoritatif + orientasi dari skor okupansi 64 petak (`whiteBottom` vs `blackBottom`).
    - `awaitingBoard` (setelah `play`): membutuhkan **2 screenshot `previewSeq` berbeda** dengan bukti `64/64` identik (`noteStable(proof, frameSeq) >= 2`; langkah sendiri ± balasan legal), atau fallback tap-tap bila drag tak menempel, atau `desync` bila gagal.
-   - Di luar `awaitingBoard`: `uniqueMoveFromOccupancy(state, occ)` menerima **hanya** bila tepat satu langkah legal menghasilkan okupansi yang sama persis; `noteStable(uci, frameSeq)` mewajibkan **2 screenshot `previewSeq` berbeda** (`stableCount >= 2`, `stableSeq` mencegah hitungan ganda pada bitmap cache MediaProjection) sebelum mengirim `opponent_move`. Ini menghilangkan frame perantara `c8f5` pada drag gajah `c8→g4` (v1.0.62 `stableCount >= 1` mengirimnya, memicu self-heal 8–18 dtk). Klaim `played`/`opponent_move` dibawa oleh `sendAfterFrame(seq, bmp, ...)`: `POST /frame` dengan `X-Frame-Seq = seq` selesai lebih dulu, baru WS `{"seq": seq}` dikirim. Ambigu/tak cocok → `requestAuthoritativeFen()` (cooldown 8 dtk), baseline tidak diserap.
+   - Di luar `awaitingBoard`: `uniqueMoveFromOccupancy(state, occ)` menerima **hanya** bila tepat satu langkah legal menghasilkan okupansi yang sama persis; `noteStable(uci, frameSeq)` mewajibkan **2 screenshot `previewSeq` berbeda** (`stableCount >= 2`, `stableSeq` mencegah hitungan ganda pada bitmap cache MediaProjection) sebelum mengirim `opponent_move`, sehingga frame perantara drag tidak dikirim. Klaim `played`/`opponent_move` dibawa oleh `sendAfterFrame(seq, bmp, ...)`: `POST /frame` dengan `X-Frame-Seq = seq` selesai lebih dulu, baru WS `{"seq": seq}` dikirim. Ambigu/tak cocok → `requestAuthoritativeFen()` (cooldown 8 dtk), baseline tidak diserap.
 5. Eksekusi `play`: validasi legalitas + kalibrasi + aksesibilitas → `performPlayGesture()` (`dispatchGesture` drag; fallback tap-tap) → status `Eksekusi ... (gestur OK/GAGAL)`.
 
 ## Watchdog
@@ -53,9 +50,8 @@ Rilis v1.0.61 (`68af686`) dibangun dari tag v1.0.60 yang menunjuk ke basis lama 
 | v1.0.58 | `DARK_R_CONFIRM = -12`: ambang disesuaikan agar pion hitam asli (`deltaR -16/-17`) tetap terbaca; unit test `occFromBlueDarkRConfirmKeepsRealBlackPawns` |
 | v1.0.59 | `DARK_R_CONFIRM = 0` + `DARK_B_OVERRIDE = -90`: `'B'` bila `deltaB < -40` dan (`deltaR < 0` atau `deltaB < -90`); raja Hitam di highlight skak merah (`B=-120,R=-3`) tetap terbaca; unit test `occFromBlueDarkRZeroAndDeepBKeepBlackKingUnderCheckHighlight` |
 | v1.0.60 | `requestAutoCalibrate()` tanpa delay 3,4 dtk saat `Start agen`: kalibrasi dari frame segar (<1 dtk) atau frame berikutnya lewat `processCanonicalFrame()` (`lastAutoTry=0`), memakai quad + FEN + orientasi otoritatif STB |
-| v1.0.61 (arsip) | Percepat drag 650→200 ms, tetapi source diambil dari tag v1.0.60 yang menunjuk ke basis v1.0.42 → jalur ini ditinggalkan (`archive/stale-main-68af686`) |
-| v1.0.62 | Lanjut dari v1.0.60 + drag 200 ms; klasifier warna APK & STB ditambah skor `deltaB + 0.75*deltaR < -65` agar bidak Hitam pada highlight last-move hangat tak terbaca Putih (`d8:W/B` → STALL); unit test `occFromBlueSoftWarmHighlightKeepsBlackRook` |
-| v1.0.63 | Settling 2 screenshot asli (`previewSeq` berbeda, `stableSeq`/`noteStable`) dipindah dari STB ke APK untuk menolak frame perantara `c8f5` (gajah `c8→g4`); `processFrame()` mengunci pasangan `(bitmap, previewSeq)`; `sendAfterFrame()` meng-upload byte JPEG pembuktinya lewat `POST /frame` + `X-Frame-Seq` sebelum WS `played`/`opponent_move` dengan `seq` yang sama |
-| v1.0.64 | Default promosi lawan `q` hanya untuk kasus ambiguitas promosi murni (semua kandidat legal 1-ply promosi asal→tujuan sama, beda `q/r/b/n`, okupansi identik) di bridge + APK; mencegah HOLD/stop saat promosi lawan terdeteksi dari okupansi |
+| v1.0.62 | Durasi drag 200 ms; klasifier warna APK & STB ditambah skor `deltaB + 0.75*deltaR < -65` agar bidak Hitam pada highlight last-move hangat tetap terbaca; unit test `occFromBlueSoftWarmHighlightKeepsBlackRook` |
+| v1.0.63 | Settling 2 screenshot asli (`previewSeq` berbeda, `stableSeq`/`noteStable`) dipindah dari STB ke APK untuk menolak frame perantara drag; `processFrame()` mengunci pasangan `(bitmap, previewSeq)`; `sendAfterFrame()` meng-upload byte JPEG pembuktinya lewat `POST /frame` + `X-Frame-Seq` sebelum WS `played`/`opponent_move` dengan `seq` yang sama |
+| v1.0.64 | Default promosi lawan `q` untuk ambiguitas promosi murni (semua kandidat legal 1-ply promosi asal→tujuan sama, beda `q/r/b/n`, okupansi identik) di bridge + APK |
 
 Build APK lewat GitHub Actions (`.github/workflows/build-apk.yml`). Setiap rilis baru menyinkronkan `APP_VERSION`, `versionName`/`versionCode`, README, dan dokumentasi sebelum membuat release dengan sertifikat yang sama.

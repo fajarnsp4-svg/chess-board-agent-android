@@ -5,7 +5,7 @@
 ```text
 [iQOO 192.168.50.84]                 [STB 192.168.50.106:8765]              [Mi 17 192.168.50.218]
  app catur (com.splendapps.checkmate)  bridge.py (otoritas FEN)              com.fajar.catur
- + com.fajar.chessagent v1.0.63        ├─ board_occ.py (64/64 + legal)       ├─ WebView (assets/index.html)
+ + com.fajar.chessagent v1.0.64        ├─ board_occ.py (64/64 + legal)       ├─ WebView (assets/index.html)
    ├─ MediaProjection / a11y shot --WS--> ├─ bridge_state.json              │   + Stockfish 19 Full
    ├─ POST /frame (X-Frame-Seq) --------> ├─ last_frame.jpg + frame_seq      │
    ├─ BoardDetector (kanal B+R)       <--play / resync / calibrate--+       ├─ KSU mi17_cdp_direct :9239

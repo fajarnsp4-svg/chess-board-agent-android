@@ -12,7 +12,7 @@ Mulai dari `docs/README.md`, lalu dokumen per komponen yang relevan. Dokumen ini
 | Unit systemd aktif | `/etc/systemd/system/chess-{bridge,engine}.service` | `stb/chess-{bridge,engine}.service` |
 | Sumber APK agen iQOO | — | `app/src/main/java/com/fajar/chessagent/` |
 | Aset WebView Mi 17 | `/tmp/opencode/chess-agent/mi17_index.html`, `mi17_engine.js`, `/tmp/opencode/stockfish_apk.js` | sumber di repo `chess-vs-cpu-android` |
-| Artefak APK terbaru | `/root/tmp/opencode/chess-v1063-apk/chess-board-agent-arm64-apk/app-arm64-v8a-debug.apk` | rilis GitHub `v1.0.63` |
+| Artefak APK terbaru | unduh dari rilis GitHub | rilis GitHub `v1.0.64` (artifact `chess-board-agent-arm64-apk`) |
 
 Repo: `fajarnsp4-svg/chess-board-agent-android`, `main` = `master`.
 
